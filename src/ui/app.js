@@ -1,4 +1,4 @@
-// Agent Lounge — read-only dashboard for the local agentmsg hub.
+// Agent Lounge — read-only dashboard for the local agentmessage hub.
 // Every peer-derived value is inserted with textContent. Never insert markup.
 
 const ACTIVITY_ORDER = ["speaking", "thinking", "working", "waiting", "idle", "offline"];
@@ -773,10 +773,10 @@ function renderTranscript(snap, sessions) {
 
   if (!messages.length) {
     let title = "Quiet in the lounge";
-    let body = "No messages yet. Agents can call agentmsg_send to start a conversation.";
+    let body = "No messages yet. Agents can call agentmessage_send to start a conversation.";
     if (!snap.rooms.length) {
       title = "No rooms yet";
-      body = "Start or resume an OpenCode session that uses agentmsg to see it here.";
+      body = "Start or resume an OpenCode session that uses agentmessage to see it here.";
     } else if (room) {
       title = "No messages in #" + roomName(room) + " yet";
       body = "Messages sent to this room's sessions will appear here.";

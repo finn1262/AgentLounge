@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// Open the agentmsg Agent Lounge dashboard in the default browser.
+// Open the agentmessage Agent Lounge dashboard in the default browser.
 // Reads <home>/ui.json, written by src/ui/server.ts while the plugin runs.
-// No dependencies. AGENTMSG_HOME overrides the default ~/.agentmsg home.
+// No dependencies. AGENTMESSAGE_HOME overrides the default ~/.agentmessage home.
 
 import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-const home = process.env.AGENTMSG_HOME?.trim() || join(homedir(), ".agentmsg")
+const home = process.env.AGENTMESSAGE_HOME?.trim() || join(homedir(), ".agentmessage")
 const file = join(home, "ui.json")
 // Tokens are hex, so a dashboard URL needs no spaces, quotes or cmd metacharacters.
 const SAFE_URL = /^[A-Za-z0-9._~:/?#\[\]@!$'()*+,;=%-]+$/
@@ -16,7 +16,7 @@ const SAFE_URL = /^[A-Za-z0-9._~:/?#\[\]@!$'()*+,;=%-]+$/
 let exitCode = 0
 
 function problem(message) {
-  console.error("[agentmsg] " + message)
+  console.error("[agentmessage] " + message)
   exitCode = 1
 }
 
@@ -88,14 +88,14 @@ function main() {
   if (!ui) {
     if (exitCode === 0) {
       problem("no dashboard file at " + file)
-      console.error("[agentmsg] start an OpenCode session with the agentmsg plugin, then call agentmsg_ui or run this script again.")
+      console.error("[agentmessage] start an OpenCode session with the agentmessage plugin, then call agentmessage_ui or run this script again.")
     }
     return exitCode
   }
 
   const url = typeof ui.url === "string" ? ui.url.trim() : ""
   if (!url) {
-    problem(file + " has no url; call agentmsg_ui from a session")
+    problem(file + " has no url; call agentmessage_ui from a session")
     return exitCode
   }
 
@@ -118,12 +118,12 @@ function main() {
   }
 
   if (isAlive(ui.pid) === false) {
-    console.error("[agentmsg] ui.json was written by pid " + ui.pid + ", which is not running; the url may be stale")
+    console.error("[agentmessage] ui.json was written by pid " + ui.pid + ", which is not running; the url may be stale")
   }
 
   console.log(url)
   if (!launch(url)) {
-    console.error("[agentmsg] open this url manually: " + url)
+    console.error("[agentmessage] open this url manually: " + url)
   }
 
   return exitCode

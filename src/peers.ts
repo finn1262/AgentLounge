@@ -153,33 +153,33 @@ export async function resolveAddress(
   }
   if (needle === "children" || needle === "child") {
     if (!family.children.length) {
-      throw new Error("No child sessions. Call agentmsg_peers to see the current topology.")
+      throw new Error("No child sessions. Call agentmessage_peers to see the current topology.")
     }
     return manyTarget(family.children, "children")
   }
   if (needle === "siblings" || needle === "sibling") {
     if (!family.siblings.length) {
-      throw new Error("No sibling sessions. Call agentmsg_peers to see the current topology.")
+      throw new Error("No sibling sessions. Call agentmessage_peers to see the current topology.")
     }
     return manyTarget(family.siblings, "siblings")
   }
   if (needle.startsWith("role:") || needle.startsWith("agent:")) {
     const role = value.slice(value.indexOf(":") + 1).trim()
-    if (!role) throw new Error("role: needs an agent name. Call agentmsg_peers.")
+    if (!role) throw new Error("role: needs an agent name. Call agentmessage_peers.")
     const wanted = role.toLowerCase()
     const matches = pool(family).filter((info) => String(info.agent ?? "").toLowerCase() === wanted)
-    if (!matches.length) throw new Error("No peer with role " + role + ". Call agentmsg_peers.")
+    if (!matches.length) throw new Error("No peer with role " + role + ". Call agentmessage_peers.")
     return manyTarget(matches, "role:" + role)
   }
   if (needle.startsWith("title:")) {
     const text = value.slice("title:".length).trim()
-    if (!text) throw new Error("title: needs text to match. Call agentmsg_peers.")
+    if (!text) throw new Error("title: needs text to match. Call agentmessage_peers.")
     const wanted = text.toLowerCase()
     const matches = pool(family).filter((info) =>
       String(info.title ?? "").toLowerCase().includes(wanted),
     )
     if (!matches.length) {
-      throw new Error('No peer whose title contains "' + text + '". Call agentmsg_peers.')
+      throw new Error('No peer whose title contains "' + text + '". Call agentmessage_peers.')
     }
     return manyTarget(matches, "title:" + text)
   }
@@ -190,7 +190,7 @@ export async function resolveAddress(
   }
 
   const info = await ctx.session.get({ sessionID: value }).catch(() => undefined)
-  if (!info) throw new Error("No session " + value + ". Call agentmsg_peers.")
+  if (!info) throw new Error("No session " + value + ". Call agentmessage_peers.")
   return { kind: "session", info, label: labelOf(info) }
 }
 
@@ -238,7 +238,7 @@ function pool(family: Family): SessionInfo[] {
 
 function manyTarget(infos: SessionInfo[], selector: string): Target {
   const chosen = infos.slice(0, MAX_TARGETS)
-  if (!chosen.length) throw new Error("No sessions matched " + selector + ". Call agentmsg_peers.")
+  if (!chosen.length) throw new Error("No sessions matched " + selector + ". Call agentmessage_peers.")
   if (chosen.length === 1) {
     return { kind: "session", info: chosen[0], label: labelOf(chosen[0]) }
   }
@@ -247,7 +247,7 @@ function manyTarget(infos: SessionInfo[], selector: string): Target {
 
 async function requireSession(ctx: Plugin.Context, sessionID: string): Promise<SessionInfo> {
   const info = await ctx.session.get({ sessionID }).catch(() => undefined)
-  if (!info) throw new Error("No session " + sessionID + ". Call agentmsg_peers.")
+  if (!info) throw new Error("No session " + sessionID + ". Call agentmessage_peers.")
   return info
 }
 

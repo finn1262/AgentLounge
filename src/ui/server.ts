@@ -12,7 +12,7 @@ export interface UiServer {
   stop(): Promise<void>
 }
 
-const COOKIE = "agentmsg_ui"
+const COOKIE = "agentmessage_ui"
 const TICK_MS = 1000
 const RETRY_MS = 2000
 const MAX_CLIENTS = 8
@@ -202,7 +202,7 @@ export async function startUi(ctx: Plugin.Context, hub: Hub): Promise<UiServer> 
 
     const cookie = cookieToken(request)
     if (!cookie || !sameToken(cookie, token)) {
-      text(response, 401, "Unauthorized. Open the link from agentmsg_ui.")
+      text(response, 401, "Unauthorized. Open the link from agentmessage_ui.")
       return
     }
 
@@ -244,7 +244,7 @@ export async function startUi(ctx: Plugin.Context, hub: Hub): Promise<UiServer> 
   const server = createServer((request, response) => {
     void handle(request, response).catch((error: unknown) => {
       console.error(
-        "[agentmsg] dashboard request failed:",
+        "[agentmessage] dashboard request failed:",
         error instanceof Error ? error.message : String(error),
       )
       if (!response.headersSent) {
@@ -274,7 +274,7 @@ export async function startUi(ctx: Plugin.Context, hub: Hub): Promise<UiServer> 
   })
 
   server.on("error", (error) => {
-    console.error("[agentmsg] dashboard server error:", error.message)
+    console.error("[agentmessage] dashboard server error:", error.message)
   })
 
   const address = server.address()
@@ -290,12 +290,12 @@ export async function startUi(ctx: Plugin.Context, hub: Hub): Promise<UiServer> 
     await writeUiFile(file, { url: origin + "/?token=" + token, token, pid: process.pid, startedAt })
   } catch (error) {
     console.error(
-      "[agentmsg] could not write ui.json:",
+      "[agentmessage] could not write ui.json:",
       error instanceof Error ? error.message : String(error),
     )
   }
 
-  console.log("[agentmsg] dashboard " + origin + " (call agentmsg_ui for link)")
+  console.log("[agentmessage] dashboard " + origin + " (call agentmessage_ui for link)")
 
   const stop = (): Promise<void> => {
     if (stopping) return stopping

@@ -1,4 +1,5 @@
-import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { existsSync, mkdirSync, readdirSync, renameSync } from "node:fs"
 import { basename, isAbsolute, join, resolve } from "node:path"
 import { homedir } from "node:os"
 import { randomUUID } from "node:crypto"
@@ -33,10 +34,39 @@ interface Cursor {
   readBefore?: number
 }
 
-const HOME = process.env.AGENTMSG_HOME?.trim() || join(homedir(), ".agentmsg")
+const HOME = process.env.AGENTMESSAGE_HOME?.trim() || join(homedir(), ".agentmessage")
 const MESSAGES = join(HOME, "messages.jsonl")
 const PARTICIPANTS = join(HOME, "participants.json")
 const CURSORS = join(HOME, "cursors")
+
+// v0.2.x kept mail in ~/.agentmsg. Bring it across once so the rename does not lose messages.
+function adoptLegacyHome() {
+  if (process.env.AGENTMESSAGE_HOME?.trim()) return
+  const legacy = join(homedir(), ".agentmsg")
+  if (!existsSync(legacy)) return
+  try {
+    if (!existsSync(HOME)) {
+      renameSync(legacy, HOME)
+      return
+    }
+    for (const file of ["messages.jsonl", "participants.json"]) {
+      const from = join(legacy, file)
+      const to = join(HOME, file)
+      if (existsSync(from) && !existsSync(to)) renameSync(from, to)
+    }
+    const fromCursors = join(legacy, "cursors")
+    if (!existsSync(fromCursors)) return
+    mkdirSync(CURSORS, { recursive: true })
+    for (const file of readdirSync(fromCursors)) {
+      const from = join(fromCursors, file)
+      const to = join(CURSORS, file)
+      if (existsSync(from) && !existsSync(to)) renameSync(from, to)
+    }
+  } catch {
+    // Best effort. The old home still holds anything that was locked.
+  }
+}
+adoptLegacyHome()
 
 const MAX_CURSOR = 2000
 const MAX_TEXT = 16_000
@@ -59,8 +89,13 @@ async function readJson<T>(file: string, fallback: T): Promise<T> {
 
 async function writeJson(file: string, value: unknown) {
   const tmp = file + "." + process.pid + "." + randomUUID() + ".tmp"
-  await writeFile(tmp, JSON.stringify(value), "utf8")
-  await rename(tmp, file)
+  try {
+    await writeFile(tmp, JSON.stringify(value), "utf8")
+    await rename(tmp, file)
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => undefined)
+    throw error
+  }
 }
 
 export async function touchParticipant(participant: Participant) {
@@ -222,11 +257,11 @@ export function frame(message: Message): string {
     .replace(/"/g, "&quot;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-  const text = message.text.replace(/<(\/?)(agentmsg-)/gi, "&lt;$1$2")
+  const text = message.text.replace(/<(\/?)(agentmessage-)/gi, "&lt;$1$2")
   const reply = message.replyTo ? ' reply-to="' + message.replyTo.replace(/"/g, "&quot;") + '"' : ""
   return (
-    '<agentmsg-message id="' + message.id + '" from="' + from + '" at="' + new Date(message.ts).toISOString() + '"' + reply + ">\n" +
+    '<agentmessage-message id="' + message.id + '" from="' + from + '" at="' + new Date(message.ts).toISOString() + '"' + reply + ">\n" +
     text +
-    "\n</agentmsg-message>"
+    "\n</agentmessage-message>"
   )
 }
