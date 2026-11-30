@@ -8,6 +8,8 @@ export interface Participant {
   title?: string
   directory: string
   agent?: string
+  parentID?: string
+  projectID?: string
   lastSeen: number
 }
 
@@ -23,6 +25,7 @@ export interface Message {
   text: string
   replyTo?: string
   wake?: boolean
+  kind?: "note" | "ask" | "answer"
 }
 
 interface Cursor {
@@ -63,13 +66,20 @@ async function writeJson(file: string, value: unknown) {
 export async function touchParticipant(participant: Participant) {
   await ensureHome()
   const all = await readJson<Record<string, Participant>>(PARTICIPANTS, {})
-  all[participant.sessionID] = { ...all[participant.sessionID], ...participant, lastSeen: Date.now() }
+  const clean = Object.fromEntries(
+    Object.entries(participant).filter(([, value]) => value !== undefined),
+  ) as unknown as Participant
+  all[participant.sessionID] = { ...all[participant.sessionID], ...clean, lastSeen: Date.now() }
   await writeJson(PARTICIPANTS, all)
 }
 
 export async function participants(): Promise<Participant[]> {
   const all = await readJson<Record<string, Participant>>(PARTICIPANTS, {})
   return Object.values(all).sort((a, b) => b.lastSeen - a.lastSeen)
+}
+
+export async function participant(sessionID: string): Promise<Participant | undefined> {
+  return (await participants()).find((entry) => entry.sessionID === sessionID)
 }
 
 export async function messages(): Promise<Message[]> {

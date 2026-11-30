@@ -1,0 +1,437 @@
+import type { Plugin } from "@opencode/plugin"
+import { basename } from "node:path"
+import * as store from "./store"
+import { listSessions, statusOf, type SessionInfo } from "./peers"
+
+export type Activity = "speaking" | "thinking" | "working" | "waiting" | "idle" | "offline"
+
+export interface HubSnapshot {
+  ts: number
+  rooms: { id: string; name: string; directory: string; memberIDs: string[] }[]
+  sessions: {
+    id: string
+    parentID?: string
+    title?: string
+    agent?: string
+    directory: string
+    status: "working" | "idle"
+    activity: Activity
+    tool?: string
+    lastSeen?: number
+  }[]
+  messages: {
+    id: string
+    ts: number
+    from: { sessionID: string; title?: string; agent?: string }
+    to: { kind: "session" | "directory"; sessionID?: string; directory?: string }
+    text: string
+    preview: string
+    replyTo?: string
+    wake?: boolean
+    kind?: "note" | "ask" | "answer"
+  }[]
+  asks: { id: string; from: string; to?: string; text: string; ts: number; replies: number }[]
+}
+
+export interface Hub {
+  snapshot(): Promise<HubSnapshot>
+  stop(): Promise<void>
+}
+
+type SessionStatus = "working" | "idle"
+
+type Tracked = {
+  id: string
+  info?: SessionInfo
+  parentID?: string
+  projectID?: string
+  title?: string
+  agent?: string
+  directory: string
+  createdAt: number
+}
+
+type ActivityRecord = {
+  state: Activity
+  at: number
+}
+
+type Patch = Partial<Omit<Tracked, "id" | "createdAt">>
+
+const SESSION_LIMIT = 200
+const MESSAGE_LIMIT = 300
+const MESSAGE_PREVIEW = 240
+const REFRESH_MS = 15_000
+const SPEAKING_MS = 1_500
+const THINKING_MS = 4_000
+const NEW_SESSION_GRACE_MS = 30_000
+
+export async function createHub(ctx: Plugin.Context): Promise<Hub> {
+  const sessions = new Map<string, Tracked>()
+  const activities = new Map<string, ActivityRecord>()
+  const statuses = new Map<string, SessionStatus>()
+  const tools = new Map<string, string>()
+  let writes: Promise<void> = Promise.resolve()
+
+  function apply(id: string, patch: Patch): Tracked {
+    const existing = sessions.get(id)
+    const next: Tracked = existing
+      ? { ...existing }
+      : { id, directory: ctx.location.directory, createdAt: Date.now() }
+    for (const key of Object.keys(patch) as (keyof Patch)[]) {
+      const value = patch[key]
+      if (value === undefined || value === null) continue
+      ;(next as unknown as Record<string, unknown>)[key as string] = value
+    }
+    sessions.set(id, next)
+    return next
+  }
+
+  function upsertInfo(info: SessionInfo): Tracked {
+    const id = String(info.id)
+    const tracked = apply(id, {
+      info,
+      parentID: info.parentID ? String(info.parentID) : undefined,
+      projectID: info.projectID ? String(info.projectID) : undefined,
+      title: info.title?.trim() || undefined,
+      agent: info.agent ? String(info.agent) : undefined,
+      directory: info.location?.directory || undefined,
+    })
+    statuses.set(id, statusOf(info) === "working" ? "working" : "idle")
+    return tracked
+  }
+
+  // Serialize participant writes so bursts (seed, refresh) cannot clobber each other's read-modify-write.
+  function remember(tracked: Tracked): Promise<void> {
+    const participant: store.Participant = {
+      sessionID: tracked.id,
+      directory: tracked.directory || ctx.location.directory,
+      lastSeen: Date.now(),
+      ...(tracked.title ? { title: tracked.title } : {}),
+      ...(tracked.agent ? { agent: tracked.agent } : {}),
+      ...(tracked.parentID ? { parentID: tracked.parentID } : {}),
+      ...(tracked.projectID ? { projectID: tracked.projectID } : {}),
+    }
+    writes = writes.then(() => store.touchParticipant(participant)).catch(() => {})
+    return writes
+  }
+
+  function mark(id: string, state: Activity) {
+    activities.set(id, { state, at: Date.now() })
+  }
+
+  function forget(id: string) {
+    sessions.delete(id)
+    activities.delete(id)
+    statuses.delete(id)
+    tools.delete(id)
+  }
+
+  function resolve(id: string, status: SessionStatus): { activity: Activity; tool?: string } {
+    const record = activities.get(id)
+    if (!record) return { activity: status === "working" ? "working" : "idle" }
+    const age = Date.now() - record.at
+    let state = record.state
+    if (state === "speaking" && age > SPEAKING_MS) state = "thinking"
+    if (state === "thinking" && age > THINKING_MS) state = status === "working" ? "working" : "idle"
+    if (status === "idle") state = "idle"
+    const tool = state === "working" ? tools.get(id) : undefined
+    return tool ? { activity: state, tool } : { activity: state }
+  }
+
+  async function seed() {
+    let infos: SessionInfo[] = []
+    let ok = false
+    try {
+      infos = await listSessions(ctx, { limit: SESSION_LIMIT })
+      ok = true
+    } catch {
+      // A missing session listing should not take the plugin down.
+    }
+    if (!ok) {
+      try {
+        for (const participant of await store.participants()) {
+          apply(participant.sessionID, {
+            directory: participant.directory,
+            parentID: participant.parentID,
+            projectID: participant.projectID,
+            title: participant.title,
+            agent: participant.agent,
+          })
+          statuses.set(participant.sessionID, "idle")
+        }
+      } catch {
+        // No stored participants either: the hub simply starts empty.
+      }
+      return
+    }
+    for (const info of infos) await remember(upsertInfo(info))
+  }
+
+  async function refresh() {
+    let infos: SessionInfo[]
+    try {
+      infos = await listSessions(ctx, { limit: SESSION_LIMIT })
+    } catch {
+      return
+    }
+    const live = new Set<string>()
+    for (const info of infos) {
+      const tracked = upsertInfo(info)
+      live.add(tracked.id)
+      void remember(tracked)
+    }
+    const now = Date.now()
+    for (const [id, tracked] of [...sessions]) {
+      if (live.has(id)) continue
+      if (now - tracked.createdAt < NEW_SESSION_GRACE_MS) continue
+      forget(id)
+    }
+  }
+
+  function handleEvent(payload: unknown) {
+    const event = payload as any
+    if (!event || typeof event.type !== "string") return
+    const data = event.data ?? {}
+    const id = data.sessionID === undefined || data.sessionID === null ? "" : String(data.sessionID)
+    if (!id) return
+    const directory = data.location?.directory ?? event.location?.directory
+
+    switch (event.type) {
+      case "session.created": {
+        const tracked = apply(id, {
+          parentID: data.parentID ? String(data.parentID) : undefined,
+          projectID: data.projectID ? String(data.projectID) : undefined,
+          title: typeof data.title === "string" && data.title.trim() ? data.title.trim() : undefined,
+          agent: data.agent ? String(data.agent) : undefined,
+          directory: typeof directory === "string" && directory ? directory : undefined,
+        })
+        statuses.set(id, "idle")
+        mark(id, "idle")
+        void remember(tracked)
+        break
+      }
+      case "session.renamed": {
+        const tracked = apply(id, {
+          title: typeof data.title === "string" ? data.title.trim() || undefined : undefined,
+        })
+        void remember(tracked)
+        break
+      }
+      case "session.moved": {
+        const tracked = apply(id, {
+          projectID: data.projectID ? String(data.projectID) : undefined,
+          directory: typeof directory === "string" && directory ? directory : undefined,
+        })
+        void remember(tracked)
+        break
+      }
+      case "session.archived":
+      case "session.deleted": {
+        const tracked = sessions.get(id)
+        forget(id)
+        if (tracked) void remember(tracked)
+        break
+      }
+      case "session.status": {
+        const type = data.status?.type
+        const working = type === "busy" || type === "retry"
+        statuses.set(id, working ? "working" : "idle")
+        mark(id, working ? "working" : "idle")
+        if (!working) tools.delete(id)
+        break
+      }
+      case "session.execution.started": {
+        statuses.set(id, "working")
+        mark(id, "working")
+        break
+      }
+      case "session.execution.succeeded":
+      case "session.execution.failed":
+      case "session.execution.interrupted": {
+        statuses.set(id, "idle")
+        mark(id, "idle")
+        tools.delete(id)
+        break
+      }
+      case "session.text.delta": {
+        statuses.set(id, "working")
+        mark(id, "speaking")
+        break
+      }
+      case "session.reasoning.delta": {
+        statuses.set(id, "working")
+        mark(id, "thinking")
+        break
+      }
+      case "session.tool.input.started": {
+        statuses.set(id, "working")
+        mark(id, "working")
+        if (typeof data.name === "string" && data.name) tools.set(id, data.name)
+        break
+      }
+      case "session.tool.called":
+      case "session.tool.progress":
+      case "session.tool.success":
+      case "session.tool.failed": {
+        statuses.set(id, "working")
+        mark(id, "working")
+        break
+      }
+      case "session.step.started": {
+        statuses.set(id, "working")
+        mark(id, "thinking")
+        break
+      }
+      case "permission.asked": {
+        statuses.set(id, "working")
+        mark(id, "waiting")
+        break
+      }
+      case "permission.replied": {
+        statuses.set(id, "working")
+        mark(id, "working")
+        break
+      }
+      case "session.idle": {
+        statuses.set(id, "idle")
+        mark(id, "idle")
+        tools.delete(id)
+        break
+      }
+      default:
+        break
+    }
+  }
+
+  async function snapshot(): Promise<HubSnapshot> {
+    const [messages, participants] = await Promise.all([
+      store.messages().catch(() => [] as store.Message[]),
+      store.participants().catch(() => [] as store.Participant[]),
+    ])
+    const seen = new Map(participants.map((participant) => [participant.sessionID, participant]))
+
+    const rows: HubSnapshot["sessions"] = []
+    for (const tracked of sessions.values()) {
+      const participant = seen.get(tracked.id)
+      const status: SessionStatus =
+        statuses.get(tracked.id) ??
+        (tracked.info && statusOf(tracked.info) === "working" ? "working" : "idle")
+      const view = resolve(tracked.id, status)
+      const parentID = tracked.parentID ?? participant?.parentID
+      const title = tracked.title ?? participant?.title
+      const agent = tracked.agent ?? participant?.agent
+      rows.push({
+        id: tracked.id,
+        directory: tracked.directory || ctx.location.directory,
+        status,
+        activity: view.activity,
+        ...(parentID ? { parentID } : {}),
+        ...(title ? { title } : {}),
+        ...(agent ? { agent } : {}),
+        ...(view.tool ? { tool: view.tool } : {}),
+        ...(participant?.lastSeen !== undefined ? { lastSeen: participant.lastSeen } : {}),
+      })
+    }
+    rows.sort(
+      (a, b) =>
+        (a.status === b.status ? 0 : a.status === "working" ? -1 : 1) ||
+        (a.title ?? a.id).localeCompare(b.title ?? b.id),
+    )
+
+    const grouped = new Map<string, string[]>()
+    for (const row of rows) {
+      const members = grouped.get(row.directory) ?? []
+      members.push(row.id)
+      grouped.set(row.directory, members)
+    }
+    const rooms: HubSnapshot["rooms"] = [...grouped.entries()]
+      .map(([directory, memberIDs]) => ({
+        id: directory,
+        name: basename(directory) || directory,
+        directory,
+        memberIDs,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+
+    const mapped: HubSnapshot["messages"] = messages.slice(-MESSAGE_LIMIT).map((message) => {
+      const from: HubSnapshot["messages"][number]["from"] = { sessionID: message.from.sessionID }
+      if (message.from.title) from.title = message.from.title
+      if (message.from.agent) from.agent = message.from.agent
+      const to: HubSnapshot["messages"][number]["to"] =
+        message.to.kind === "session"
+          ? { kind: "session", sessionID: message.to.sessionID }
+          : { kind: "directory", directory: message.to.directory }
+      const entry: HubSnapshot["messages"][number] = {
+        id: message.id,
+        ts: message.ts,
+        from,
+        to,
+        text: message.text,
+        preview: message.text.slice(0, MESSAGE_PREVIEW),
+      }
+      if (message.replyTo) entry.replyTo = message.replyTo
+      if (message.wake !== undefined) entry.wake = message.wake
+      if (message.kind) entry.kind = message.kind
+      return entry
+    })
+
+    const replies = new Map<string, number>()
+    for (const message of messages) {
+      if (!message.replyTo) continue
+      replies.set(message.replyTo, (replies.get(message.replyTo) ?? 0) + 1)
+    }
+    const asks: HubSnapshot["asks"] = []
+    for (const message of messages) {
+      if (message.kind !== "ask") continue
+      const ask: HubSnapshot["asks"][number] = {
+        id: message.id,
+        from: message.from.sessionID,
+        text: message.text,
+        ts: message.ts,
+        replies: replies.get(message.id) ?? 0,
+      }
+      if (message.to.kind === "session") ask.to = message.to.sessionID
+      asks.push(ask)
+    }
+
+    return { ts: Date.now(), rooms, sessions: rows, messages: mapped, asks }
+  }
+
+  await seed()
+
+  const controller = new AbortController()
+  void (async () => {
+    try {
+      for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+        try {
+          handleEvent(event)
+        } catch {
+          // A single malformed event must not stop the feed.
+        }
+      }
+    } catch {
+      // Aborted, or the event transport closed. The dashboard keeps its last snapshot.
+    }
+  })()
+
+  const timer = setInterval(() => {
+    void refresh()
+  }, REFRESH_MS)
+  timer.unref()
+
+  let stopped = false
+  return {
+    snapshot,
+    async stop() {
+      if (stopped) return
+      stopped = true
+      controller.abort()
+      clearInterval(timer)
+      sessions.clear()
+      activities.clear()
+      statuses.clear()
+      tools.clear()
+    },
+  }
+}

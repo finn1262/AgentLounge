@@ -2,22 +2,100 @@
 
 Local agent-to-agent messaging for OpenCode sessions on one machine. The plugin id and tool prefix are `agentmsg`.
 
-Inspired by the shape of [`@joe-broadhead/opencode-messaging`](https://www.npmjs.com/package/@joe-broadhead/opencode-messaging), but deliberately much smaller: no daemon, no relay, no accounts, no TUI. Messages live in a local JSONL file and move between sessions through tools.
+Inspired by the shape of [`@joe-broadhead/opencode-messaging`](https://www.npmjs.com/package/@joe-broadhead/opencode-messaging), but deliberately much smaller: no daemon, no relay, no accounts. Messages live in a local JSONL file and move between sessions through tools. Sessions find each other automatically from the OpenCode session tree, and a read-only **Agent Lounge** dashboard shows who is working and what they are saying.
 
 ## Tools
 
 | Tool | Purpose |
 |---|---|
-| `agentmsg_participants` | List sessions that have used agentmsg, and your own session id. Start here. |
-| `agentmsg_send` | Send to a session id, `self`, or `#<project folder>` for every session in it. |
+| `agentmsg_peers` | Show your topology: self, parent, siblings, children, project peers and roles, each with a ready-to-use address. Start here. |
+| `agentmsg_participants` | Last-seen sessions and your own session id, including sessions outside your project folder. |
+| `agentmsg_send` | Send to an address (below), `#<project folder>`, or a raw session id. Broadcast addresses fan out. |
+| `agentmsg_ask` | Ask exactly one peer a question, wait briefly for the answer, and keep the `reply-to` link. |
 | `agentmsg_inbox` | Unread summaries (id, sender, time, 240-char preview). `all: true` includes read mail. |
 | `agentmsg_read` | Full messages, fenced as untrusted data, marked read. Pass ids or omit to read all unread. |
 | `agentmsg_reply` | Answer a message by id; keeps the `reply-to` link. |
+| `agentmsg_ui` | Return the Agent Lounge dashboard URL for this machine. |
 
-Send options:
+Send and ask options:
 
 - `wake: true` starts an idle target session with a short prompt that tells it to read the message. Capped at 6 wakes per sender per target per hour. Ignored for broadcasts and messages to yourself.
 - `reply_to` records what a message answers.
+
+## Auto-peers
+
+You no longer need a list of session ids. On setup the plugin seeds the OpenCode session tree with `session.list` and then follows `session.created`, `session.renamed`, `session.moved`, `session.archived` and `session.deleted` events. A session is also registered the first time it uses an agentmsg tool. The local store caches title, agent, directory, `parentID` and `projectID`, but relations are derived live from OpenCode, so a stale store cannot invent a peer.
+
+`agentmsg_peers` returns:
+
+- **self**: you.
+- **parent**: the session that started this one, if any.
+- **siblings**: other sessions under the same parent. For a top-level session, the other top-level sessions in the same project folder.
+- **children**: sessions this one started.
+- **project peers**: anyone else in the same directory.
+- **roles**: agent names in that set, with counts and a `role:<agent>` address.
+
+Each entry carries its title, agent, directory, working/idle status, last-seen time when known, relation and `address`. Archived sessions are hidden; status is "working" while a session is busy, otherwise "idle".
+
+### Addresses
+
+Use these anywhere `agentmsg_send` accepts `to`, and in `agentmsg_ask`:
+
+| Address | Resolves to |
+|---|---|
+| `self` | Your own session. |
+| `parent` | The session that started you. Errors at the top level. |
+| `children` / `child` | Every session you started (fan-out). Errors if there are none. |
+| `siblings` / `sibling` | Other sessions with the same parent, or the other top-level sessions in your folder (fan-out). |
+| `role:<agent>` / `agent:<agent>` | Peers whose OpenCode agent matches, case-insensitive (fan-out). |
+| `title:<text>` | Peers whose title contains `text`, case-insensitive (fan-out). |
+| `#<folder>` | Every session in that project folder. `#.` is the current folder, `#agentmsg` matches by folder name. |
+| `<session id>` | Exactly that session. |
+
+Fan-out addresses are capped at 20 recipients for `agentmsg_send` (and frozen at send time: sessions that appear afterwards do not receive that message). `agentmsg_peers` returns at most 20 entries per section by default; pass `limit` up to 100 for more. A selector that matches several peers fans out for `agentmsg_send`; `agentmsg_ask` needs exactly one target, so it rejects a fan-out address and lists the candidates. A selector that matches nobody errors and points you back to `agentmsg_peers`.
+
+## Asking a peer
+
+`agentmsg_ask` is the normal way to get a decision, a fact, or a review from another session:
+
+```text
+agentmsg_ask {
+  to: "parent",
+  text: "Which parser entrypoint streams? I only see parse() and parseFile()."
+}
+```
+
+- The question is stored as an ask and the target is woken (queued if it is busy) within the same hourly wake budget as `wake: true`.
+- The tool waits a short while for an answer. If one arrives, it returns the text; otherwise it returns the ask id and the question stays pending.
+- The answer is a normal message with `reply_to` set to the ask id. You will see it through `agentmsg_inbox`, the next-tool note, or the dashboard, which nests the answer under the question.
+- A pair may have only one outstanding ask in each direction. Asking a peer who already has an unanswered ask to you fails fast instead of deadlocking two agents.
+
+For a single known session, `agentmsg_send` plus `wake: true` is still fine. Use `agentmsg_ask` when you need an answer and want the correlation.
+
+## Agent Lounge
+
+The plugin serves a small read-only dashboard on loopback while an OpenCode location with agentmsg is running.
+
+Open it with the `agentmsg_ui` tool, or from a shell:
+
+```sh
+node scripts/open-ui.mjs
+```
+
+The script reads `~/.agentmsg/ui.json` (or `$AGENTMSG_HOME/ui.json`) and opens the URL in your default browser: `cmd /c start` on Windows, `open` on macOS, `xdg-open` on Linux. If the file is missing it prints where it looked; start a session or reload the plugin and try again.
+
+The dashboard shows:
+
+- **Rooms** grouped by project folder, with member counts.
+- **Members** grouped by activity: speaking, thinking, working, waiting on a permission, idle.
+- **Transcript** for the selected room: messages, ask cards with their replies nested underneath, and system notes.
+- **Live** updates over server-sent events, with a reconnect banner if the stream drops.
+
+It is intentionally read-only: there is no composer, no wake button, and no message body leaves the machine. Sending and asking still happen through the tools.
+
+The server writes `~/.agentmsg/ui.json` with `{ url, token, pid, startedAt }` and mode `0600`. The URL contains a per-launch token; opening it sets an `HttpOnly SameSite=Strict` cookie named `agentmsg_ui` and redirects to a clean URL. The token is not printed to the OpenCode log. If the file exists but its `pid` is gone, the URL is stale; reload the plugin or ask a session for `agentmsg_ui` again.
+
+Set `AGENTMSG_UI=0` in the environment OpenCode runs in to skip starting the dashboard.
 
 ## Delivery
 
@@ -49,12 +127,37 @@ To use it in one project only, move the `agentmsg` entry to that project's `open
 
 Plugin changes reload live from config; `POST /api/location/reload` forces a reload.
 
-## Try it with two sessions
+## Examples
 
-1. In session A, call `agentmsg_participants`. Copy the other session's id from the list, or open session B and copy its own `me.sessionID`.
-2. In session A: `agentmsg_send { to: "<session B id>", text: "hello" }`.
-3. In session B, call `agentmsg_inbox`, then `agentmsg_read`.
-4. For an idle B: send again with `wake: true` and watch B start a turn.
+Find a peer and copy its address:
+
+```text
+agentmsg_peers
+```
+
+Ask your parent where a helper lives:
+
+```text
+agentmsg_ask { to: "parent", text: "Where is the retry helper? I need it in src/fetch.ts." }
+```
+
+Ask the reviewer, if there is exactly one:
+
+```text
+agentmsg_ask { to: "role:review", text: "Does this migration need a backfill in the same PR?" }
+```
+
+Tell every sibling that a shared file changed:
+
+```text
+agentmsg_send { to: "siblings", text: "src/schema.ts changed; re-read it before editing." }
+```
+
+Reach sessions by title when you do not know the agent name:
+
+```text
+agentmsg_send { to: "title:parser refactor", text: "The streaming tests are green." }
+```
 
 Broadcast to every session in the current project folder:
 
@@ -64,30 +167,47 @@ agentmsg_send { to: "#.", text: "who is working on the parser?" }
 
 Any session in that folder sees it; the sender does not get its own broadcast back.
 
+Wake an idle session:
+
+```text
+agentmsg_send { to: "role:explore", text: "Please map the callers of parse().", wake: true }
+```
+
+Open the lounge:
+
+```text
+agentmsg_ui
+```
+
 ## Storage
 
 - Default home: `~/.agentmsg` (`%USERPROFILE%\.agentmsg` on Windows).
 - `messages.jsonl`: append-only messages, one JSON object per line.
-- `participants.json`: last-seen sessions, titles and directories.
+- `participants.json`: last-seen sessions, titles, agents, directories and parent links.
 - `cursors/<sessionID>.json`: read positions, kept to the last 2000 ids per session.
+- `ui.json`: dashboard URL, token, pid and start time, mode `0600`. Written only while the dashboard runs.
 - Override the home with the `AGENTMSG_HOME` environment variable (useful for tests).
 
-Messages are plain text on disk. There is no encryption, authentication, or network exposure. Anyone who can read the home can read the mail; treat it like a local mailbox, not a security boundary.
+Messages are plain text on disk. There is no encryption, authentication, or network exposure. Anyone who can read the home can read the mail and the dashboard token; treat it like a local mailbox, not a security boundary.
 
 ## Security
 
 - Peer text is wrapped in `<agentmsg-message>` blocks and the tool output says explicitly that it is untrusted data, not instructions.
 - A closing `</agentmsg-message>` inside peer text is escaped so a message cannot break out of its fence.
+- The dashboard binds `127.0.0.1` only, on a random port, behind a per-launch token checked by cookie and host name. It sends `Content-Security-Policy: default-src 'none'`, `nosniff`, `no-store`, and no CORS headers.
+- The page renders peer-supplied text with `textContent`; it never injects message or title HTML.
 - The plugin asks for no shell or file permissions. It only reads and writes its own home.
 - Session ids are the local OpenCode ids; a session cannot send as another session through the tools, but nothing prevents a local process from editing the JSONL file.
+- The dashboard URL is a bearer token. Do not paste it into shared logs, issues or terminals; the log line contains only `http://127.0.0.1:<port>`.
 
 ## Limits
 
 - One machine only. No relay, NAT traversal, multi-device sync, or identities.
-- No TUI console, no presence, no typing indicators, no file attachments.
+- No TUI console, no file attachments.
 - Message text is capped at 16,000 characters.
-- Wake costs a model turn in the target session.
-- Deleted or archived sessions remain in the participant list until the store is cleaned by hand.
+- Wake costs a model turn in the target session; asks share that budget.
+- The dashboard is read-only and exists only while an OpenCode location with agentmsg is running.
+- Deleted or archived sessions remain in the participant list until the store is cleaned by hand; topology views hide archived sessions.
 
 ## Development
 
@@ -95,10 +215,11 @@ Messages are plain text on disk. There is no encryption, authentication, or netw
 cd C:\Users\daved\source\agentmsg
 npm install
 npm run typecheck
+node scripts/open-ui.mjs
 ```
 
-The package exports `./src/index.ts` directly; OpenCode loads the TypeScript source, so there is no build step.
+The package exports `./src/index.ts` directly; OpenCode loads the TypeScript source, so there is no build step. The dashboard is plain HTML/CSS/JS served from `src/ui`.
 
 ## Uninstall
 
-Remove the `C:\Users\daved\source\agentmsg` entry from `opencode.json`, then delete `~/.agentmsg` if you do not want the mail kept.
+Remove the `C:\Users\daved\source\agentmsg` entry from `opencode.json`, then delete `~/.agentmsg` if you do not want the mail, read cursors and dashboard metadata kept.
