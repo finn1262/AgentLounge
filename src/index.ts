@@ -3,7 +3,7 @@ import { basename } from "node:path"
 import * as store from "./store"
 import { createHub, type Hub, type HubSnapshot } from "./hub"
 import { loungeRpc } from "./rpc"
-import { newestMessages } from "./select"
+import { hasMore as hasMoreMessages, newestMessages } from "./select"
 import { listSessions, peers, resolveAddress, statusOf, type Target } from "./peers"
 
 type Json = Record<string, unknown>
@@ -926,7 +926,7 @@ export default Plugin.define({
           return json({
             count: list.length,
             unread: unread.length,
-            hasMore: unread.length > limit,
+            hasMore: hasMoreMessages(list, limit),
             messages: chosen.map((message) => ({
               id: message.id,
               from: store.display(message.from),
@@ -978,7 +978,7 @@ export default Plugin.define({
           } else {
             const unread = await store.unread(self.sessionID, self.directory)
             list = newestMessages(unread, limit)
-            hasMore = unread.length > limit
+            hasMore = hasMoreMessages(unread, limit)
           }
           await store.markRead(self.sessionID, list.map((message) => message.id))
           return json({
