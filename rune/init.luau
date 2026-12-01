@@ -1,5 +1,5 @@
 --!strict
--- AgentMessage for OpenCode (Rune): a native, read-only "Agent Lounge" panel
+-- Agent Lounge for OpenCode (Rune): a native, read-only panel
 -- over the agentmessage.lounge server RPC. The server plugin owns channels and
 -- messages; this half only lists channels and shows recent channel transcripts.
 
