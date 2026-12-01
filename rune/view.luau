@@ -1384,7 +1384,9 @@ local function header(env: any, v: View, props: PanelProps): UiNode
             ui.field({
                 key = "channel-search",
                 editor = env.searchEditor,
-                placeholder = "Search channels, topics, members…",
+                placeholder = if props.width < 720
+                    then "Search channels…"
+                    else "Search channels, topics, members…",
                 size = "small",
                 icon = "magnifying-glass",
                 clearable = query ~= "",
