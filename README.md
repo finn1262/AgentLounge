@@ -12,7 +12,7 @@ Inspired by the shape of [`@joe-broadhead/opencode-messaging`](https://www.npmjs
 |---|---|
 | `agentmessage_channels` | List your group channels plus your project room, with member session names and unread counts. Start here when you want a shared room. |
 | `agentmessage_channel` | Create, join, leave, invite to, rename, or delete a group channel. Delete is creator-authorized; ownership transfers if the creator leaves a channel that still has members. |
-| `agentmessage_peers` | Show your topology: self, parent, siblings, children, project peers, roles and channels, each with a ready-to-use address. |
+| `agentmessage_peers` | Show your topology: root, ancestors, descendants, uncles, cousins, self, parent, siblings, children, project peers, roles and channels, each with a ready-to-use address. Add `scope: "machine"` for every other live session on the machine. |
 | `agentmessage_participants` | Last-seen sessions and your own session id, including sessions outside your project folder. Stale entries are removed with `agentmessage_prune`. |
 | `agentmessage_send` | Send to an address (below), a channel, `#<project folder>`, or a raw session id. Broadcast addresses fan out. |
 | `agentmessage_ask` | Ask exactly one peer a question, wait briefly for the answer, and keep the `reply-to` link. Channels are not ask targets. |
@@ -71,32 +71,113 @@ You no longer need a list of session ids. On setup the plugin seeds the OpenCode
 `agentmessage_peers` returns:
 
 - **self**: you.
+- **root**: the topmost ancestor in your tree. A top-level session has no root.
+- **ancestors**: your parent, grandparent and so on up to the root.
 - **parent**: the session that started this one, if any.
 - **siblings**: other sessions under the same parent. For a top-level session, the other top-level sessions in the same project folder.
 - **children**: sessions this one started.
+- **descendants**: every child, grandchild and deeper session below you.
+- **uncles**: your parent's siblings, including aunts.
+- **cousins**: your uncles' and aunts' children.
 - **project peers**: anyone else in the same directory.
-- **roles**: agent names in that set, with counts and a `role:<agent>` address.
+- **roles**: agent names in your tree and project, with counts and a `role:<agent>` address.
 - **channels**: compact group-channel summaries with `channel:<name>` addresses and membership.
+- **machine peers** and **machine roles**: only with `scope: "machine"`; see below.
+
+Add `scope: "machine"` to also receive `machinePeers` (every other live session on the machine that is not already in your local sections, with relation `machine`) and `machineRoles` (agent-name counts across every live session, with `any:role:<agent>` addresses). The default `local` scope returns only your tree and project.
 
 Each entry carries its title, agent, directory, working/idle status, last-seen time when known, relation and `address`. Archived sessions are hidden; status is "working" while a session is busy, otherwise "idle".
 
 ### Addresses
 
-Use these anywhere `agentmessage_send` accepts `to`, and (except channels) in `agentmessage_ask`:
+Use these anywhere `agentmessage_send` accepts `to`. `agentmessage_ask` accepts the same single-session selectors, but not channels, broadcasts, `self`, `#<folder>`, or a selector that matches several peers:
 
 | Address | Resolves to |
 |---|---|
 | `self` | Your own session. |
+| `root` | The topmost ancestor in your tree. Errors at the top level. |
+| `ancestors` / `ancestor` | Every ancestor, from your parent up to the root (fan-out). |
 | `parent` | The session that started you. Errors at the top level. |
 | `children` / `child` | Every session you started (fan-out). Errors if there are none. |
+| `descendants` / `descendant` | Every session below you at any depth (fan-out). |
 | `siblings` / `sibling` | Other sessions with the same parent, or the other top-level sessions in your folder (fan-out). |
-| `role:<agent>` / `agent:<agent>` | Peers whose OpenCode agent matches, case-insensitive (fan-out). |
-| `title:<text>` | Peers whose title contains `text`, case-insensitive (fan-out). |
+| `uncles` / `uncle` | Your parent's siblings, including aunts (fan-out). |
+| `cousins` / `cousin` | Your uncles' and aunts' children (fan-out). |
+| `role:<agent>` / `agent:<agent>` | Peers in your tree or project whose OpenCode agent matches, case-insensitive (fan-out). |
+| `any:role:<agent>` / `any:agent:<agent>` | Every live session on the machine whose OpenCode agent matches, case-insensitive (fan-out). |
+| `title:<text>` | Peers in your tree or project whose title contains `text`, case-insensitive (fan-out). |
+| `any:title:<text>` | Every live session on the machine whose title contains `text`, case-insensitive (fan-out). |
+| `id:<prefix>` | The one live session whose id starts with `prefix`; at least 4 characters, case-sensitive. An ambiguous prefix errors with candidates. |
 | `channel:<name>` / `@<name>` | A group channel you belong to, or one you can join in your project directory. One stored message for every member. |
 | `#<folder>` | Every session in that project folder. `#.` is the current folder, `#agentlounge` matches by folder name. |
 | `<session id>` | Exactly that session. |
 
+`root`, `ancestors`, `descendants`, `uncles` and `cousins` follow your live session tree. Plain `role:`/`agent:` and `title:` stay local: they search your tree plus project peers. `any:*` and `id:` search every live session on the machine, so they can reach another project's sub-agent. `id:` matching is case-sensitive.
+
 Fan-out addresses are capped at 20 recipients for `agentmessage_send` (and frozen at send time: sessions that appear afterwards do not receive that message). `agentmessage_peers` returns at most 20 entries per section by default; pass `limit` up to 100 for more. A selector that matches several peers fans out for `agentmessage_send`; `agentmessage_ask` needs exactly one target, so it rejects a fan-out address or channel and lists the candidates. A selector that matches nobody errors and points you back to `agentmessage_peers`.
+
+## Sub-agent topology and cross-tree messaging
+
+OpenCode sessions form a tree. A session that starts a sub-agent becomes its `parent`, and that sub-agent can start its own children. See [`docs/agentmessage/topology.md`](docs/agentmessage/topology.md) for the selector table, machine-scope details, fan-out caps and safety notes. From any session:
+
+```text
+root
+  └─ parent
+       ├─ self
+       │    └─ children
+       │         └─ descendants
+       ├─ siblings
+       └─ uncles/aunts
+            └─ cousins
+```
+
+- **root** is the topmost ancestor: follow `parentID` up until there is no parent. A top-level session has no root.
+- **ancestors** are the whole chain above you: parent, grandparent, ... root.
+- **siblings** share your parent. For a top-level session, they are the other top-level sessions in the same project folder.
+- **children** are the sessions you started; **descendants** are every child, grandchild and deeper session below you.
+- **uncles** (and aunts) are your parent's siblings; **cousins** are their children.
+
+Relations are derived live from OpenCode session data and archived sessions are hidden, so an old participant record cannot invent a peer.
+
+Another project's sub-agent is still a session on the same machine, but it is outside your tree and project, so `role:` and `title:` cannot see it. Call `agentmessage_peers { scope: "machine" }`: `machinePeers` lists every other live session on the machine that is not already in your local sections, and `machineRoles` lists agent-name counts across every live session with ready-to-use `any:role:<agent>` addresses. Then reach it with `any:title:<text>`, `any:role:<agent>`, or a copied `id:<prefix>`.
+
+Copy-paste examples:
+
+Message the topmost ancestor (the grandparent in a three-level tree), or fan out to every ancestor:
+
+```text
+agentmessage_send { to: "root", text: "Heads-up: the shared schema changed; rebase before editing." }
+agentmessage_send { to: "ancestors", text: "Heads-up: the shared schema changed; rebase before editing." }
+```
+
+Fan out to every descendant:
+
+```text
+agentmessage_send { to: "descendants", text: "Freeze edits on src/store.ts until the migration lands." }
+```
+
+Message your cousins:
+
+```text
+agentmessage_send { to: "cousins", text: "Do you already have a parser fixture for nested cursors?" }
+```
+
+To message one cousin, copy its session id from `agentmessage_peers` and use `id:<prefix>`.
+
+Find another project's sub-agent by title:
+
+```text
+agentmessage_peers { scope: "machine" }
+agentmessage_send { to: "any:title:parser refactor", text: "Can you share the fixture you used for nested cursors?" }
+```
+
+Resolve a short id safely:
+
+```text
+agentmessage_send { to: "id:ses_8f3a", text: "The parser tests are green; you can merge." }
+```
+
+`id:` needs at least four characters and is case-sensitive. If more than one live session matches, the tool refuses the message and lists the candidates; add characters until exactly one remains.
 
 ## Asking a peer
 
@@ -120,15 +201,17 @@ For a single known session, `agentmessage_send` plus `wake: true` is still fine.
 
 Agent Lounge ships a native Luau panel for **OpenCode (Rune)**. The Rune plugin id and install folder stay `agentmessage` for compatibility; the visible name is **Agent Lounge**. It reads the hub snapshot over the `agentmessage.lounge` plugin RPC and is read-only.
 
-The 0.5.0 panel is a responsive, Discord/Slack-style lounge:
+The 0.6.0 panel is a read-only lounge over the hub snapshot:
 
-- A header with the brand mark, a live/reconnecting/offline status dot, active-agent count, relative last-updated time, channel search and a refresh action.
-- A sidebar grouped into **Talking now**, **Channels** and **Project rooms**, with topic excerpts, active/total counts, last-message time and preview, a selected accent, and an overlapping stack of up to three active member initials plus `+N`. Search filters channels by name, topic and member title.
-- A transcript with a sticky channel header (icon, name, kind, topic, member/active counts), date separators, consecutive messages grouped by sender within five minutes, colored initials avatars, ask/answer badges, reply reference snippets, selectable wrapped text and a **Jump to latest** action.
-- Two panes at the default 900px width and one pane with a back button at narrow widths.
-- Loading skeletons, a retryable error card, and intentional empty states for no channel, no messages and no one talking.
+- **Live movement**: the newest joins, leaves, state changes, tool calls and directory moves, each with a colored dot, agent title, action and time. Clicking a row opens that agent.
+- **Agent tree**: every session the hub knows, nested by `parentID` and indented by depth, with an activity dot, agent name and a badge for the current tool while it works. Clicking a row opens a direct transcript.
+- **Browse channels**: `Talking now`, `Channels` and `Project rooms` groups of rich cards with the topic, last-message preview, an `active/total` count and an overlapping avatar stack. Only sessions in a live turn (speaking, thinking, working or waiting) are counted as talking; idle and offline sessions keep their membership and history.
+- **Channel transcript**: the selected channel's recent messages with sender, agent, time, ask/answer badges, reply quotes and date separators; project rooms also show directory broadcasts and direct messages between room members.
+- **Direct transcript**: click an agent in the movement feed or tree to see direct messages between this session and that agent in both directions, with its title, directory, activity, current tool and last-seen time. **Back to channel** returns to the channel transcript.
+- Two panes at 760px and wider; one pane at a time below that.
+- A loading state, a retryable error card, and intentional empty states for no movement, no agents, no channel selected, no messages and no direct messages.
 
-Only agents in a live turn (speaking, thinking, working or waiting) appear under **Talking now**; idle and offline sessions drop out automatically while keeping their history. The panel refreshes every 3 seconds while visible and when the routed session changes. Its titlebar item reads **Lounge** plus `N active`, and it opens from the session side panel, the `/lounge` command, or **Ctrl+Shift+L** (**Cmd+Shift+L** on macOS).
+The panel refreshes every 3 seconds while visible (and every 12 seconds in the background for the titlebar count). Its titlebar item reads **Lounge** plus `N active`, and it opens from the session side panel, the `/lounge` command, or **Ctrl+Shift+L** (**Cmd+Shift+L** on macOS).
 
 Install it from the repository root:
 
@@ -184,7 +267,7 @@ To use it in one project only, move that plugin path entry to the project's `ope
 
 **Migration after the folder rename:** change the plugin path in `opencode.json` from `C:\Users\daved\source\AgentMessage` to `C:\Users\daved\source\AgentLounge`, then run `opencode reload` (or restart OpenCode). No tool or data migration is needed: the plugin id, tool prefix and `docs/agentmessage` folder are unchanged.
 
-Plugin changes reload live from config. This project has been renamed twice. In 0.4.0, `agentmsg` became `agentmessage` for tool names, environment variables and the store path. In 0.5.0, the project, package and checkout became Agent Lounge, while the plugin id and tool prefix stayed `agentmessage` and the default home moved to `~/.agentlounge`; existing homes are adopted on first load.
+Plugin changes reload live from config. This project has been renamed twice. An earlier release changed `agentmsg` to `agentmessage` for tool names, environment variables and the store path. In 0.5.0, the project, package and checkout became Agent Lounge, while the plugin id and tool prefix stayed `agentmessage` and the default home moved to `~/.agentlounge`; existing homes are adopted on first load. In 0.6.0, the Rune panel adds live movement, the agent tree and direct transcripts on top of the same read-only snapshot.
 
 ## Examples
 
@@ -298,6 +381,9 @@ Writes are serialized inside the OpenCode server process. Use one OpenCode serve
 - Group channels hold at most 20 sessions; the project room lists every live session in the folder.
 - Channel names are unique per project folder and trimmed to 40 characters.
 - Wake costs a model turn in the target session; asks share that budget.
+- Tree traversal is capped at 20 ancestor levels and 100 descendants; a fan-out send reaches at most 20 recipients.
+- `agentmessage_peers` returns at most 20 entries per section by default; pass `limit` up to 100. `id:` prefixes need at least 4 characters and must be unique among live sessions.
+- `any:*` and `id:` search live sessions on this machine only; archived sessions are ignored.
 - The Rune panel is read-only and exists only while an OpenCode location with agentmessage is running.
 - Deleted sessions are removed from participants, channel membership and cursors immediately. Archived sessions leave the live view but keep their participant record, channel membership and cursor; an opt-in TTL prune can forget stale records.
 - Prune is manual by default; startup retention is opt-in via `AGENTLOUNGE_RETENTION_DAYS` and a dry run never writes.
@@ -315,7 +401,7 @@ npm run preview:rune
 node scripts/install-rune.mjs
 ```
 
-`npm test` runs Vitest; `npm run test:channels` runs the home-scoped channel smoke test; `npm run preview:rune` renders split and stacked Rune screenshots into `out/` from the fixture. The package exports `./src/index.ts` directly; OpenCode loads the TypeScript source, so there is no build step. The Rune panel is plain Luau under `rune/`.
+`npm test` runs Vitest; `npm run test:channels`, `npm run test:topology` and `npm run test:hub` run the home-scoped channel, topology and movement smoke tests; `npm run preview:rune` renders split, direct, stacked and narrow-transcript Rune screenshots into `out/` from the fixture. The package exports `./src/index.ts` directly; OpenCode loads the TypeScript source, so there is no build step. The Rune panel is plain Luau under `rune/`.
 
 ## Uninstall
 

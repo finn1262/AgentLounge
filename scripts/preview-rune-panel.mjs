@@ -7,6 +7,7 @@
  * session scene, and writes:
  *
  *   out/rune-panel-split.png        900px panel with sidebar + transcript
+ *   out/rune-panel-split-direct.png 900px panel with sidebar + direct messages
  *   out/rune-panel-stacked.png      620px panel with the one-pane channel list
  *   out/rune-panel-stacked-chat.png 620px panel with the one-pane transcript
  *   out/rune-panel-*.json           the matching element trees
@@ -98,16 +99,17 @@ try {
     [
       'id = "agentlounge-preview"',
       'name = "Agent Lounge preview"',
-      'version = "0.5.0"',
+      'version = "0.6.0"',
       'contract = "1.15"',
       'description = "Headless preview of the Agent Lounge Rune panel"',
       "",
     ].join("\n"),
     "utf8",
   )
-  const writeScript = (openChannel) => {
+  const writeScript = ({ openChannel = false, openAgent = false }) => {
     const events = [{ t: 0.5, type: "tap", key: "plugin-titlebar-agentlounge-preview.summary" }]
     if (openChannel) events.push({ t: 1.0, type: "tap", key: "chan_release" })
+    if (openAgent) events.push({ t: 1.0, type: "tap", key: "movement-m_4" })
     events.push({ t: 2.5, type: "mark", name: "end" })
     writeFileSync(scriptPath, JSON.stringify({ events }), "utf8")
   }
@@ -116,8 +118,8 @@ try {
     if (!text.includes(needle)) fail(name + ": tree does not contain " + JSON.stringify(needle))
   }
 
-  const run = ({ name, width, size, openChannel = false }) => {
-    writeScript(openChannel)
+  const run = ({ name, width, size, openChannel = false, openAgent = false }) => {
+    writeScript({ openChannel, openAgent })
     const source = dataTemplate.replace(WIDTH_PLACEHOLDER, "local previewWidth = " + width)
     writeFileSync(join(pluginDir, "data.luau"), source, "utf8")
 
@@ -155,9 +157,12 @@ try {
     if (!existsSync(tree)) fail(name + ": no tree at " + tree)
 
     const text = readFileSync(tree, "utf8")
-    if (name !== "stacked-chat") {
+    if (name !== "stacked-chat" && name !== "split-direct") {
       for (const needle of [
         "Agent Lounge",
+        "Live movement",
+        "Agent tree",
+        "movement-m_4",
         "Talking now",
         "Channels",
         "Project rooms",
@@ -188,6 +193,22 @@ try {
       }
       if (text.includes('"key": "lounge-sidebar"')) fail(name + ": sidebar rendered beside the transcript at the narrow width")
       if (text.includes('"key": "split-body"')) fail(name + ": split body rendered at the narrow width")
+    } else if (name === "split-direct") {
+      for (const needle of [
+        "split-body",
+        "sidebar-pane",
+        "lounge-sidebar",
+        "direct-ses_mira",
+        "direct-header",
+        "Direct · Mira · release lead",
+        "direct-footer",
+        "Back to channel",
+        "Can you review the direct transcript spacing",
+        "Yes, the header and back action are in",
+      ]) {
+        expectInTree(text, name, needle)
+      }
+      if (text.includes('"key": "lounge-transcript"')) fail(name + ": channel transcript rendered instead of the direct view")
     } else if (name === "split") {
       for (const needle of [
         "split-body",
@@ -215,6 +236,8 @@ try {
       for (const needle of [
         "lounge-sidebar",
         "sidebar-scroll",
+        "Live movement",
+        "Agent tree",
         "chan_release",
         "chan_design",
         "room:agentlounge",
@@ -228,7 +251,7 @@ try {
     const widthMatch = text.match(/"path": "[^"]*side-column"[\s\S]{0,200}?"rect": \[\s*[\d.]+,\s*[\d.]+,\s*([\d.]+)/)
     const actualWidth = widthMatch ? Number(widthMatch[1]) : undefined
     if (actualWidth === undefined) fail(name + ": could not read the side-panel width from the tree")
-    if (name === "split" && (actualWidth < 840 || actualWidth > 1020)) {
+    if ((name === "split" || name === "split-direct") && (actualWidth < 840 || actualWidth > 1020)) {
       fail(name + ": side panel is " + actualWidth + "px, expected about 900px")
     }
     if ((name === "stacked" || name === "stacked-chat") && (actualWidth < 600 || actualWidth > 660)) {
@@ -239,6 +262,7 @@ try {
   }
 
   run({ name: "split", width: 900, size: "1424x900" })
+  run({ name: "split-direct", width: 900, size: "1424x900", openAgent: true })
   run({ name: "stacked", width: 620, size: "1200x900" })
   run({ name: "stacked-chat", width: 620, size: "1200x900", openChannel: true })
 } finally {

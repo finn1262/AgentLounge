@@ -1,5 +1,5 @@
 id = "agentmessage"
 name = "Agent Lounge"
-version = "0.5.0"
+version = "0.6.0"
 contract = "1.15"
-description = "Read-only Discord-style lounge for Agent Lounge: live channel status, grouped transcripts, search and snapshots over agentmessage.lounge"
+description = "Read-only Discord-style lounge for Agent Lounge: live movement, the agent tree, direct messages and searchable channel transcripts over agentmessage.lounge"

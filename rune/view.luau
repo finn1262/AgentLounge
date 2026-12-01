@@ -4,18 +4,21 @@
 --
 -- Layout contract:
 --   * a compact two-row header with a brand mark, live/reconnecting/offline
---     status, active agents, a relative last-updated label, channel search and
---     a refresh action;
---   * a scrolling sidebar grouped into Talking now / Channels / Project rooms,
---     with rich channel cards, overlapping member stacks and empty states; and
---   * a sticky channel header over a transcript with date separators, grouped
---     consecutive messages, colored initials avatars, ask/answer badges, reply
---     quotes, a jump-to-latest action and a read-only message-count footer.
+--     status, active agents, the movement count, a relative last-updated label,
+--     channel search and a refresh action;
+--   * a scrolling sidebar with Live movement, the Agent tree and the
+--     Talking now / Channels / Project rooms groups, with rich channel cards,
+--     overlapping member stacks and empty states; and
+--   * a sticky channel header or direct-message header over a transcript with date
+--     separators, grouped consecutive messages, colored initials avatars,
+--     ask/answer badges, reply quotes, a jump-to-latest action and a read-only
+--     footer.
 --
 -- Wide placements draw both panes; narrow and mobile placements draw one pane
--- at a time (channel list, then transcript with a back action). Every refresh
--- keeps the signal/Memo architecture: the header, sidebar, individual channel
--- rows and each channel's filtered transcript are memoized separately.
+-- at a time (sidebar, then transcript or direct messages with a back action).
+-- Every refresh keeps the signal/Memo architecture: the header, sidebar,
+-- individual channel rows and each channel's filtered transcript are memoized
+-- separately.
 --
 -- Everything here reads the snapshot. Sending stays in agentmessage_send.
 
@@ -29,6 +32,26 @@ local GROUP_WINDOW_SECONDS = 5 * 60
 local STACK_LIMIT = 3
 local MESSAGE_MAX_WIDTH = 760
 local HEADER_TAGLINE_MIN_WIDTH = 700
+local MOVEMENT_LIMIT = 5
+local TREE_LIMIT = 40
+local TREE_INDENT = 12
+local TREE_MAX_DEPTH = 6
+
+local MOVEMENT_DOT: { [string]: string } = {
+    joined = "status-success",
+    left = "status-danger",
+    state = "status-warning",
+    tool = "status-info",
+    moved = "accent",
+}
+
+local MOVEMENT_COLOR: { [string]: string } = {
+    joined = "status-success",
+    left = "status-danger",
+    state = "status-warning",
+    tool = "status-info",
+    moved = "accent",
+}
 
 local AVATAR_COLORS = {
     "avatar-orange",
@@ -399,6 +422,223 @@ local function sectionLabel(titleText: string, count: number, live: boolean): Ui
     return ui.row({ w = "full", align = "center", gap = 6, pt = 10, pb = 4, px = 4 }, children)
 end
 
+local function memberDot(session: any): string
+    if type(session) ~= "table" then return "text-weaker" end
+    local activity = asString(session.activity)
+    if activity == "speaking" or activity == "working" then return "status-success" end
+    if activity == "thinking" or activity == "waiting" then return "status-warning" end
+    if session.status == "working" then return "status-success" end
+    return "text-weaker"
+end
+
+-- The short human sentence shown next to a movement dot.
+local function movementAction(movement: any): string
+    if type(movement) ~= "table" then return "moved" end
+    local kind = asString(movement.kind)
+    if kind == "joined" then return "joined" end
+    if kind == "left" then return "left" end
+    if kind == "state" then
+        local from = asString(movement.from)
+        local to = asString(movement.to)
+        if from ~= "" and to ~= "" then return from .. " → " .. to end
+        if to ~= "" then return to end
+        local detail = asString(movement.detail)
+        if detail ~= "" then return detail end
+        return "state changed"
+    end
+    if kind == "tool" then
+        local tool = asString(movement.tool)
+        if tool ~= "" then return "tool " .. tool end
+        local detail = asString(movement.detail)
+        if detail ~= "" then return detail end
+        return "tool"
+    end
+    if kind == "moved" then return "moved" end
+    local detail = asString(movement.detail)
+    if detail ~= "" then return detail end
+    return if kind ~= "" then kind else "moved"
+end
+
+local function movementTitle(env: any, movement: any): string
+    if type(movement) ~= "table" then return "Unknown session" end
+    local session = env.sessionByID(asString(movement.sessionID))
+    if session ~= nil then return sessionName(session) end
+    if type(movement.title) == "string" and movement.title ~= "" then return movement.title end
+    if type(movement.agent) == "string" and movement.agent ~= "" then return movement.agent end
+    local id = asString(movement.sessionID)
+    if id ~= "" then return shortID(id) end
+    return "Unknown session"
+end
+
+local function movementRow(env: any, v: View, movement: any, index: number): UiNode
+    if type(movement) ~= "table" then
+        return ui.col({ w = "full", gap = 2 }, {})
+    end
+    local kind = asString(movement.kind)
+    local session = env.sessionByID(asString(movement.sessionID))
+    local selected = session ~= nil and asString(env.state.agentID) == asString(session.id)
+    local title = movementTitle(env, movement)
+    local onPress: any = nil
+    if session ~= nil then
+        local target = asString(session.id)
+        onPress = v:Handler(function() env.selectAgent(target) end)
+    end
+    local children: { UiNode } = {
+        statusDot(MOVEMENT_DOT[kind] or "text-weaker", 6),
+        text(title, {
+            size = 11,
+            weight = if selected then "medium" else nil,
+            color = if selected then "text-strong" else "text-weak",
+            truncate = true,
+            shrink = true,
+            minW = 0,
+            grow = 1,
+            help = title,
+        }),
+        text(movementAction(movement), {
+            size = 11,
+            color = MOVEMENT_COLOR[kind] or "text-weaker",
+            noWrap = true,
+            maxW = 150,
+            truncate = true,
+        }),
+    }
+    local time = clock(movement.ts)
+    if time ~= "" then
+        table.insert(children, text(time, {
+            size = 11,
+            color = "text-weaker",
+            mono = true,
+            tabular = true,
+            noWrap = true,
+        }))
+    end
+    return ui.row({
+        key = "movement-" .. asString(movement.id or index),
+        w = "full",
+        align = "center",
+        gap = 6,
+        py = 3,
+        px = 4,
+        radius = 5,
+        fill = if selected then "accent-subtle" else nil,
+        border = if selected then "border-strong" else nil,
+        borderWidth = if selected then 1 else nil,
+        hover = "surface-hover",
+        role = if session ~= nil then "button" else nil,
+        label = if session ~= nil then title else nil,
+        help = if asString(movement.detail) ~= "" then asString(movement.detail) else title,
+        focusable = session ~= nil,
+        onPress = onPress,
+    }, children)
+end
+
+local function movementSection(env: any, v: View): UiNode
+    local list = env.movements()
+    local shown = math.min(#list, MOVEMENT_LIMIT)
+    local children: { UiNode } = { sectionLabel("Live movement", #list, true) }
+    if shown == 0 then
+        table.insert(children, ui.text("No movement yet", {
+            size = 11,
+            color = "text-weaker",
+            px = 4,
+            py = 2,
+        }))
+    else
+        for index = 1, shown do
+            table.insert(children, movementRow(env, v, list[index], index))
+        end
+    end
+    return ui.col({ w = "full", gap = 1 }, children)
+end
+
+local function agentTreeRow(env: any, v: View, row: any, index: number): UiNode
+    local session = if type(row) == "table" then row.session else nil
+    if type(session) ~= "table" then
+        return ui.col({ w = "full", gap = 2 }, {})
+    end
+    local depth = math.max(0, math.min(TREE_MAX_DEPTH, math.floor(tonumber(row.depth) or 0)))
+    local id = asString(session.id)
+    local selected = id ~= "" and asString(env.state.agentID) == id
+    local title = sessionName(session)
+    local children: { UiNode } = {}
+    if depth > 0 then
+        local indent = depth * TREE_INDENT
+        table.insert(children, ui.box({ w = indent, minW = indent, h = 1 }))
+    end
+    table.insert(children, statusDot(memberDot(session), 6))
+    table.insert(children, text(title, {
+        size = 11,
+        weight = if selected then "medium" else nil,
+        color = if selected or isTalking(session) then "text-strong" else "text-weak",
+        truncate = true,
+        shrink = true,
+        minW = 0,
+        grow = 1,
+        help = title,
+    }))
+    local agent = asString(session.agent)
+    if agent ~= "" then
+        table.insert(children, text(agent, {
+            size = 11,
+            color = "text-weaker",
+            truncate = true,
+            shrink = true,
+            minW = 0,
+            maxW = 96,
+        }))
+    end
+    local tool = asString(session.tool)
+    if tool ~= "" then
+        table.insert(children, chip(tool))
+    end
+    return ui.row({
+        key = "agent-" .. (if id ~= "" then id else tostring(index)),
+        w = "full",
+        align = "center",
+        gap = 6,
+        py = 3,
+        px = 4,
+        radius = 5,
+        fill = if selected then "accent-subtle" else nil,
+        border = if selected then "border-strong" else nil,
+        borderWidth = if selected then 1 else nil,
+        hover = "surface-hover",
+        role = "button",
+        label = title,
+        help = title,
+        focusable = true,
+        onPress = v:Handler(function() env.selectAgent(id) end),
+    }, children)
+end
+
+local function agentTreeSection(env: any, v: View): UiNode
+    local rows = env.agentTree()
+    local shown = math.min(#rows, TREE_LIMIT)
+    local children: { UiNode } = { sectionLabel("Agent tree", #rows, false) }
+    if shown == 0 then
+        table.insert(children, ui.text("No agents yet", {
+            size = 11,
+            color = "text-weaker",
+            px = 4,
+            py = 2,
+        }))
+    else
+        for index = 1, shown do
+            table.insert(children, agentTreeRow(env, v, rows[index], index))
+        end
+        if #rows > shown then
+            table.insert(children, ui.text("+ " .. tostring(#rows - shown) .. " more agents", {
+                size = 11,
+                color = "text-weaker",
+                px = 4,
+                py = 2,
+            }))
+        end
+    end
+    return ui.col({ w = "full", gap = 1 }, children)
+end
+
 local function kindChip(kind: string): UiNode
     return chip(if kind == "room" then "Project room" else "Group", if kind == "room" then "accent" else nil)
 end
@@ -765,6 +1005,194 @@ local function emptySelection(): UiNode
             chip("Read-only", "accent"),
         }
     )
+end
+
+local function directHeader(env: any, v: View, agent: any, narrow: boolean): UiNode
+    local title = sessionName(agent)
+    local directory = asString(agent.directory)
+    local activity = asString(agent.activity)
+    local tool = asString(agent.tool)
+
+    local top: { UiNode } = {}
+    if narrow then
+        table.insert(top, ui.button({
+            key = "back-to-channels",
+            text = "Channels",
+            icon = "chevron-left",
+            size = "small",
+            variant = "ghost",
+            help = "Back to the channel list",
+            label = "Back to channels",
+            onPress = v:Handler(function() env.backToList() end),
+        }))
+    end
+    table.insert(top, avatar(title, 30, "direct-" .. asString(agent.id)))
+    table.insert(top, ui.col({ grow = 1, shrink = true, minW = 0, gap = 1 }, {
+        ui.text("Direct · " .. title, {
+            size = 15,
+            weight = "semibold",
+            color = "text-strong",
+            wrap = true,
+            maxW = 520,
+            help = title,
+        }),
+        ui.text(if directory ~= "" then directory else "unknown directory", {
+            size = 11,
+            color = "text-weak",
+            mono = true,
+            truncate = true,
+            shrink = true,
+            minW = 0,
+            help = if directory ~= "" then directory else nil,
+        }),
+    }))
+    table.insert(top, ui.spacer({ grow = 1, minW = 4 }))
+    table.insert(top, ui.button({
+        key = "back-to-channel",
+        text = "Back to channel",
+        size = "small",
+        variant = "ghost",
+        help = "Return to the selected channel transcript",
+        onPress = v:Handler(function() env.selectChannel(env.selectedChannelID() or "") end),
+    }))
+
+    local meta: { UiNode } = {
+        ui.row({ align = "center", gap = 5 }, {
+            statusDot(memberDot(agent), 7),
+            text(if activity ~= "" then activity else "offline", {
+                size = 11,
+                weight = "medium",
+                color = if isTalking(agent) then "status-success" else "text-weaker",
+                noWrap = true,
+            }),
+        }),
+    }
+    if tool ~= "" then table.insert(meta, chip("tool " .. tool)) end
+    local seen = clock(agent.lastSeen)
+    if seen ~= "" then
+        table.insert(meta, text("seen " .. seen, { size = 11, color = "text-weaker", noWrap = true }))
+    end
+
+    return ui.col({
+        key = "direct-header",
+        w = "full",
+        gap = 6,
+        px = 14,
+        pt = 10,
+        pb = 8,
+        fill = "bg-weak",
+    }, {
+        ui.row({ w = "full", align = "center", gap = 8, wrap = true }, top),
+        ui.row({ w = "full", align = "center", gap = 6, wrap = true }, meta),
+        ui.divider({ w = "full", mt = 2 }),
+    })
+end
+
+local function emptyDirect(agent: any): UiNode
+    local title = sessionName(agent)
+    return emptyPanel(
+        avatar(title, 48, "direct-empty-" .. asString(agent.id)),
+        "No direct messages with this agent yet",
+        "Direct messages between this session and " .. title .. " appear here. Read-only: send with agentmessage_send.",
+        { chip("Read-only", "accent") }
+    )
+end
+
+local function directBody(env: any, v: View, agent: any, narrow: boolean): UiNode
+    local title = sessionName(agent)
+    local messages = env.directMessages(asString(agent.id))
+    local byID: { [string]: any } = {}
+    for _, message in ipairs(env.allMessages()) do
+        if type(message) == "table" and message.id ~= nil then
+            byID[asString(message.id)] = message
+        end
+    end
+
+    local items: { UiNode } = {}
+    local previous: any = nil
+    local lastDate = ""
+    for index, message in ipairs(messages) do
+        local key = dateKey(message.ts)
+        if key ~= lastDate then
+            table.insert(items, dateSeparator(dateLabel(message.ts)))
+            lastDate = key
+            previous = nil
+        end
+        local grouped = false
+        if previous ~= nil and type(previous.from) == "table" and type(message.from) == "table" then
+            local sameSender = asString(previous.from.sessionID) == asString(message.from.sessionID)
+            local previousSeconds = seconds(previous.ts)
+            local messageSeconds = seconds(message.ts)
+            local gap = 0
+            if previousSeconds ~= nil and messageSeconds ~= nil then gap = messageSeconds - previousSeconds end
+            grouped = sameSender and gap >= 0 and gap <= GROUP_WINDOW_SECONDS
+        end
+        table.insert(items, messageBlock(env, v, message, grouped, byID, index))
+        previous = message
+    end
+
+    local body: UiNode
+    if #messages == 0 then
+        body = emptyDirect(agent)
+    else
+        body = ui.col({
+            key = "direct-scroll-" .. asString(agent.id),
+            w = "full",
+            grow = 1,
+            minH = 0,
+            gap = 2,
+            px = 4,
+            pb = 12,
+            scrollY = true,
+            stickBottom = true,
+        }, items)
+    end
+
+    return ui.col({
+        key = "direct-" .. asString(agent.id),
+        w = "full",
+        h = "full",
+        grow = 1,
+        shrink = true,
+        minW = 0,
+        minH = 0,
+        gap = 0,
+        fill = "bg-base",
+        radius = 10,
+        border = "border-weak",
+        borderWidth = 1,
+        clip = true,
+        role = "region",
+        label = "Direct messages with " .. title,
+    }, {
+        directHeader(env, v, agent, narrow),
+        body,
+        ui.row({
+            key = "direct-footer",
+            w = "full",
+            align = "center",
+            gap = 8,
+            px = 14,
+            py = 7,
+            fill = "bg-weak",
+        }, {
+            ui.row({ align = "center", gap = 5, shrink = true, minW = 0 }, {
+                statusDot("text-weaker", 6),
+                text(plural(#messages, "message") .. " with " .. title .. " · read-only snapshot", {
+                    size = 11,
+                    color = "text-weaker",
+                    noWrap = true,
+                    truncate = true,
+                    help = "The lounge mirrors agentmessage.lounge. Send with agentmessage_send from a session.",
+                }),
+            }),
+        }),
+    })
+end
+
+local function directPane(env: any, v: View, agent: any?, narrow: boolean): UiNode
+    if agent == nil then return emptySelection() end
+    return directBody(env, v, agent, narrow)
 end
 
 local function transcriptBody(env: any, v: View, channel: any, narrow: boolean): UiNode
@@ -1146,6 +1574,9 @@ local function sidebarBody(env: any, v: View): UiNode
     end
 
     local children: { UiNode } = {
+        movementSection(env, v),
+        agentTreeSection(env, v),
+        ui.divider({ w = "full", mt = 8 }),
         ui.row({ w = "full", align = "center", gap = 6, px = 4, pt = 4, pb = 1 }, {
             text("Browse channels", { size = 11, weight = "semibold", color = "text-weaker", noWrap = true }),
             ui.spacer({ grow = 1 }),
@@ -1205,8 +1636,36 @@ local function sidebarVersion(env: any): string
         env.query(),
         tostring(env.selectedChannelID()),
         tostring(#env.channels()),
+        tostring(env.state.agentID),
         tostring(env.searchEditor:Version()),
     }
+    for _, movement in ipairs(env.movements()) do
+        table.insert(parts, table.concat({
+            asString(movement.id),
+            asString(movement.kind),
+            asString(movement.ts),
+            asString(movement.sessionID),
+            asString(movement.from),
+            asString(movement.to),
+            asString(movement.tool),
+            asString(movement.detail),
+        }, ":"))
+    end
+    for _, row in ipairs(env.agentTree()) do
+        local session = if type(row) == "table" then row.session else nil
+        if type(session) == "table" then
+            table.insert(parts, table.concat({
+                asString(session.id),
+                asString(session.parentID),
+                asString(session.title),
+                asString(session.agent),
+                asString(session.activity),
+                asString(session.status),
+                asString(session.tool),
+                tostring(row.depth),
+            }, ":"))
+        end
+    end
     for _, entry in ipairs(entriesFor(env)) do
         table.insert(parts, channelVersion(entry, env.selectedChannelID() == entry.key))
     end
@@ -1302,6 +1761,7 @@ local function headerStatusVersion(env: any, props: PanelProps): string
         tostring(props.placement),
         tostring(env.lastUpdated()),
         tostring(env.globalActive()),
+        tostring(#env.movements()),
         connection.state,
         tostring(env.state.loading),
     }, ":")
@@ -1348,6 +1808,7 @@ local function header(env: any, v: View, props: PanelProps): UiNode
             }),
             connectionPill(env),
             activeChip(env.globalActive()),
+            chip(plural(#env.movements(), "movement"), "accent"),
             updatedLabel(env),
             ui.spacer({ grow = 1, minW = 4 }),
             ui.button({
@@ -1670,6 +2131,7 @@ local function reconnectBanner(env: any, v: View, message: string): UiNode
 end
 
 local function splitBody(env: any, v: View, selected: any?): UiNode
+    local agent = env.selectedAgent()
     return ui.row({
         key = "split-body",
         w = "full",
@@ -1685,13 +2147,15 @@ local function splitBody(env: any, v: View, selected: any?): UiNode
             h = "full",
             minH = 0,
         }, { sidebarPane(env, v) }),
-        transcriptPane(env, v, selected, false),
+        if agent ~= nil then directPane(env, v, agent, false) else transcriptPane(env, v, selected, false),
     })
 end
 
 local function narrowBody(env: any, v: View, selected: any?): UiNode
-    if env.narrowChat() and selected ~= nil then
-        return transcriptPane(env, v, selected, true)
+    if env.narrowChat() then
+        local agent = env.selectedAgent()
+        if agent ~= nil then return directPane(env, v, agent, true) end
+        if selected ~= nil then return transcriptPane(env, v, selected, true) end
     end
     return sidebarPane(env, v)
 end
@@ -1704,6 +2168,7 @@ function view.render(env: any, v: View, props: PanelProps): UiNode?
         tostring(props.width),
         tostring(props.height),
         tostring(env.narrowChat()),
+        tostring(env.state.agentID),
     }, ":")
     return v:Memo("agentlounge-panel", version, function()
         local wide = props.placement ~= "mobile" and props.width >= SPLIT_MIN_WIDTH

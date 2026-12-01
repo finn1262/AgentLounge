@@ -19,6 +19,7 @@ return plugin.defineWindow(function(ctx)
         error = nil :: string?,
         query = search:Text(),
         channelID = data.selected :: string?,
+        agentID = nil :: string?,
         narrowChat = false,
         jumpSeq = 0,
         lastUpdated = math.max(0, math.floor(data.now / 1000) - 2),
@@ -115,6 +116,100 @@ return plugin.defineWindow(function(ctx)
             if isTalking(session) then count += 1 end
         end
         return count
+    end
+
+    local function sessionByID(id: any): any?
+        local key = tostring(id or "")
+        if key == "" then return nil end
+        for _, session in ipairs(data.sessions or {}) do
+            if tostring(session.id or "") == key then return session end
+        end
+        return nil
+    end
+
+    local function movements(): { any }
+        return data.movements or {}
+    end
+
+    local function sessionTitle(session: any): string
+        if type(session) ~= "table" then return "Unknown session" end
+        if type(session.title) == "string" and session.title ~= "" then return session.title end
+        if type(session.agent) == "string" and session.agent ~= "" then return session.agent end
+        return tostring(session.id or "Unknown session")
+    end
+
+    local function agentTree(): { any }
+        local byID: { [string]: any } = {}
+        local order: { string } = {}
+        for _, session in ipairs(data.sessions or {}) do
+            local id = tostring(session.id or "")
+            if id ~= "" and byID[id] == nil then
+                byID[id] = session
+                table.insert(order, id)
+            end
+        end
+        local children: { [string]: { any } } = {}
+        local roots: { any } = {}
+        for _, id in ipairs(order) do
+            local session = byID[id]
+            local parentID = tostring(session.parentID or "")
+            if parentID ~= "" and parentID ~= id and byID[parentID] ~= nil then
+                local bucket = children[parentID]
+                if bucket == nil then
+                    bucket = {}
+                    children[parentID] = bucket
+                end
+                table.insert(bucket, session)
+            else
+                table.insert(roots, session)
+            end
+        end
+        table.sort(roots, function(a: any, b: any): boolean
+            local aActive = if isTalking(a) then 0 else 1
+            local bActive = if isTalking(b) then 0 else 1
+            if aActive ~= bActive then return aActive < bActive end
+            return sessionTitle(a) < sessionTitle(b)
+        end)
+        local out: { any } = {}
+        local visited: { [string]: boolean } = {}
+        local function walk(session: any, depth: number)
+            if #out >= 40 or depth > 6 then return end
+            local id = tostring(session.id or "")
+            if id == "" or visited[id] then return end
+            visited[id] = true
+            table.insert(out, { session = session, depth = depth })
+            for _, child in ipairs(children[id] or {}) do
+                if #out >= 40 then break end
+                walk(child, depth + 1)
+            end
+        end
+        for _, rootNode in ipairs(roots) do
+            if #out >= 40 then break end
+            walk(rootNode, 0)
+        end
+        return out
+    end
+
+    local function selectedAgent(): any?
+        if state.agentID == nil then return nil end
+        return sessionByID(state.agentID)
+    end
+
+    local function directMessages(id: string): { any }
+        local out = {}
+        local target = tostring(id or "")
+        if target == "" then return out end
+        for _, message in ipairs(data.messages or {}) do
+            if type(message) == "table" and type(message.from) == "table" and type(message.to) == "table" then
+                local fromID = tostring(message.from.sessionID or "")
+                local toID = if message.to.kind == "session" then tostring(message.to.sessionID or "") else ""
+                if fromID == target or toID == target then table.insert(out, message) end
+            end
+        end
+        table.sort(out, function(a: any, b: any): boolean
+            return (tonumber(a.ts) or 0) < (tonumber(b.ts) or 0)
+        end)
+        return out
     end
 
     local function channelMessages(channel: any): { any }
@@ -240,11 +335,25 @@ return plugin.defineWindow(function(ctx)
         narrowChat = function() return state.narrowChat end,
         backToList = function()
             state.narrowChat = false
+            state.agentID = nil
             changed:Fire()
         end,
         refresh = function() changed:Fire() end,
+        movements = movements,
+        agentTree = agentTree,
+        sessionByID = sessionByID,
+        selectedAgent = selectedAgent,
+        selectAgent = function(id: string)
+            state.agentID = id
+            state.narrowChat = true
+            changed:Fire()
+        end,
+        directMessages = directMessages,
+        agentCount = function() return #(data.sessions or {}) end,
+        activeAgents = globalActive,
         selectChannel = function(id: string)
             state.channelID = id
+            state.agentID = nil
             state.narrowChat = true
             changed:Fire()
         end,

@@ -252,10 +252,61 @@ local messages = {
         preview = "Site room is quiet.",
         kind = "note",
     },
+    {
+        id = "msg_direct_1",
+        ts = todayBase * 1000 + 4 * 60 * 1000,
+        from = { sessionID = "ses_ivy", title = "Ivy · design", agent = "general" },
+        to = { kind = "session", sessionID = "ses_mira" },
+        text = "Can you review the direct transcript spacing before the release pass?",
+        preview = "Can you review the direct transcript spacing?",
+        kind = "note",
+    },
+    {
+        id = "msg_direct_2",
+        ts = todayBase * 1000 + 5 * 60 * 1000,
+        from = { sessionID = "ses_mira", title = "Mira · release lead", agent = "general" },
+        to = { kind = "session", sessionID = "ses_ivy" },
+        text = "Yes, the header and back action are in; the empty state is covered too.",
+        preview = "Yes, the header and back action are in.",
+        kind = "note",
+    },
 }
 
 local asks = {
     { id = "msg_today_3", from = "ses_mira", text = "Should the reply quote show the sender or just a snippet?", ts = todayBase * 1000 + 2 * 60 * 1000, replies = 1 },
+}
+
+local movements = {
+    {
+        id = "m_4",
+        ts = todayBase * 1000 + 3 * 60 * 1000,
+        sessionID = "ses_mira",
+        kind = "state",
+        from = "thinking",
+        to = "speaking",
+    },
+    {
+        id = "m_3",
+        ts = todayBase * 1000 + 2 * 60 * 1000,
+        sessionID = "ses_rex",
+        kind = "tool",
+        tool = "read",
+        detail = "tool read",
+    },
+    {
+        id = "m_2",
+        ts = todayBase * 1000 + 60 * 1000,
+        sessionID = "ses_juno",
+        kind = "joined",
+        to = "idle",
+    },
+    {
+        id = "m_1",
+        ts = todayBase * 1000 + 30 * 1000,
+        sessionID = "ses_tess",
+        kind = "moved",
+        detail = "C:/Users/daved/source/agentlounge-site -> C:/Users/daved/source/AgentLounge",
+    },
 }
 
 return {
@@ -265,6 +316,7 @@ return {
     now = now,
     sessions = sessions,
     channels = channels,
+    movements = movements,
     messages = messages,
     asks = asks,
 }

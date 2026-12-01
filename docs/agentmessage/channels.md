@@ -1,10 +1,10 @@
-# Agent Lounge channels + Rune lounge contract (0.5.0)
+# Agent Lounge channels + Rune lounge contract (0.6.0)
 
 This file is the implementation contract for multi-agent channels and the
 OpenCode (Rune) panel. Workers must follow it exactly; the Rune panel, tools,
 and tests are built against the shapes below.
 
-Agent Lounge is the 0.5.0 project identity. The repository, package and default
+Agent Lounge is the 0.6.0 project identity. The repository, package and default
 checkout moved from AgentMessage to Agent Lounge, but the plugin id, tool
 prefix, RPC name and docs folder intentionally remain `agentmessage`. Existing
 sessions and channel data keep working.
@@ -14,10 +14,10 @@ sessions and channel data keep working.
 - A session can belong to any number of named **group channels** in addition to
   its project room.
 - A channel is a Discord-like room: several sessions share one transcript.
-- The Rune panel shows a Discord voice-channel style list: speaker icon,
-  channel name, a live `talking` count, and the session titles of the agents
-  that are in a live turn, nested under the channel. Idle and offline sessions
-  drop out of the visible list automatically but keep their channel history.
+- The Rune panel shows a Discord-style lounge: live movement, an agent tree,
+  and rich channel cards with an `active/total` count and an avatar stack of
+  the agents in a live turn. Idle and offline sessions drop out of the visible
+  stack automatically but keep their membership and channel history.
 - Rune gets a native panel over a plugin RPC. It is read-only; sending stays in
   the agent tools.
 - Existing directory broadcasts (`#<folder>`) and session-to-session messages
@@ -354,7 +354,7 @@ channels: {
 
 Native Luau panel following the AgentKaban Rune pattern:
 
-- `rune/plugin.toml`: id `agentmessage`, name `Agent Lounge`, version `0.5.0`,
+- `rune/plugin.toml`: id `agentmessage`, name `Agent Lounge`, version `0.6.0`,
   contract `1.15`.
 - `rune/api.luau`: `Server:RpcAsync("agentmessage.lounge", "snapshot", payload)`
   with the same raw-input/envelope fallback as AgentKaban.
@@ -365,16 +365,20 @@ Native Luau panel following the AgentKaban Rune pattern:
     thinking, working or waiting.
   - Command `/lounge` and a keyboard bind (mod+shift+l).
 - `rune/view.luau`: full-height, responsive Discord/Slack-style lounge.
-  Desktop shows a left channel sidebar (grouped `Talking now`, `Channels` and
-  `Project rooms`; speaker icon, name, topic excerpt, active/total count,
-  last-message preview, and an avatar stack of up to three active initials plus
-  `+N`) and a right transcript. At narrow widths it shows one
-  pane at a time with a back button. The transcript has a sticky channel header,
-  date separators, sender grouping within five minutes, ask/answer badges and
-  reply snippets. Only agents in a live turn are visible; idle and offline
-  sessions disconnect from the list automatically. Loading skeletons, a
-  retryable error card and empty states are required. Read-only. Use `ui.*`
-  components from `@opencode/ui`, independent scroll areas, and `v:Memo`.
+  Desktop shows a left sidebar with **Live movement** (newest five joins,
+  leaves, state changes, tool starts and directory moves), **Agent tree**
+  (depth-first `parentID` nesting with a cycle guard) and **Browse channels**
+  (grouped `Talking now`, `Channels` and `Project rooms`; rich cards with
+  topic, last-message preview, active/total count and an avatar stack of up to
+  three active initials plus `+N`). The right pane shows the selected channel
+  transcript or **Direct · <title>** messages between this session and the
+  selected agent. At narrow widths it shows one pane at a time with a back
+  button. The transcript has a sticky header, date separators, sender grouping
+  within five minutes, ask/answer badges and reply snippets. Only agents in a
+  live turn are counted as talking; idle and offline sessions keep membership
+  and history. Loading skeletons, a retryable error card and empty states are
+  required. Read-only. Use `ui.*` components from `@opencode/ui`,
+  independent scroll areas, and `v:Memo`.
 - `scripts/install-rune.mjs`: copy `rune/plugin.toml` and `rune/*.luau` into
   the Rune data directory under `plugins/agentmessage`:
   Windows `%APPDATA%\rune-opencode`, macOS
@@ -383,7 +387,8 @@ Native Luau panel following the AgentKaban Rune pattern:
   Support `--uninstall` and print the enable steps. Do not edit the global
   OpenCode config.
 - `scripts/check-rune.mjs`: assert the manifest, required files, RPC id,
-  `/lounge`, channel labels, and a minimum view size, then exit 0.
+  `/lounge`, channel labels, movement/tree/direct helpers and a minimum view
+  size, then exit 0.
 - `docs/agentmessage/rune-ui.md`: install/enable/use notes.
 
 ## Docs
@@ -401,6 +406,8 @@ reference. Keep the privacy/security posture prominent.
 - `npx vitest run test/store.test.ts` passes.
 - `npm run test:channels` passes (a home-scoped smoke test for create, join,
   send-to-channel, member/non-member inbox visibility, and leaving).
+- `npm run test:topology` and `npm run test:hub` pass the cross-tree
+  selector and live movement smoke tests.
 - `node scripts/check-rune.mjs` passes.
 - `node scripts/install-rune.mjs` copies the updated panel.
 - A prune dry run reports counts without changing files; a real prune rewrites
