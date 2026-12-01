@@ -19,16 +19,17 @@ const ACTIVITY_GROUP = {
   offline: "Offline",
 };
 const ACTIVITY_SET = new Set(ACTIVITY_ORDER);
+const CHANNEL_MEMBER_LIMIT = 8;
 
 const state = {
   snapshot: null,
-  selectedRoom: null,
+  selectedChannel: null,
   connection: "connecting",
   lastUpdate: 0,
   source: null,
-  lastRenderedRoom: undefined,
+  lastRenderedChannel: undefined,
   signatures: {
-    rooms: "",
+    channels: "",
     members: "",
     transcript: "",
   },
@@ -38,17 +39,18 @@ const ui = {};
 for (const [key, id] of Object.entries({
   statAgents: "statAgents",
   statActive: "statActive",
-  statRooms: "statRooms",
+  statChannels: "statChannels",
   statMessages: "statMessages",
   livePill: "livePill",
   liveLabel: "liveLabel",
   reconnectBanner: "reconnectBanner",
   bannerTitle: "bannerTitle",
   bannerBody: "bannerBody",
-  roomCount: "roomCount",
-  roomList: "roomList",
+  channelCount: "channelCount",
+  channelList: "channelList",
   transcript: "transcript",
   transcriptHeading: "transcriptHeading",
+  transcriptTopic: "transcriptTopic",
   transcriptPath: "transcriptPath",
   transcriptMeta: "transcriptMeta",
   memberCount: "memberCount",
@@ -184,9 +186,14 @@ function avatar(id, name, activity, extraClass) {
 function normalizeSnapshot(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
   const list = (value) => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
+  const rooms = list(source.rooms);
+  const channels = list(source.channels);
   return {
     ts: Number(source.ts) || 0,
-    rooms: list(source.rooms),
+    rooms,
+    // Channels are the primary view; until the hub exposes them, fall back to
+    // the room snapshots so the sidebar still renders something useful.
+    channels: channels.length ? channels : channelsFromRooms(rooms),
     sessions: list(source.sessions),
     messages: list(source.messages),
     asks: list(source.asks),
@@ -202,7 +209,9 @@ function sessionMap(snap) {
 }
 
 function sessionName(session) {
-  return text(session && session.title).trim() || shortID(session && session.id) || "session";
+  const title = text(session && session.title).trim();
+  const agent = text(session && session.agent).trim();
+  return title || agent || shortID(session && session.id) || "session";
 }
 
 function personName(from) {
@@ -210,29 +219,78 @@ function personName(from) {
   return title || shortID(from && from.sessionID) || "unknown session";
 }
 
-function roomID(room) {
-  return text(room && (room.id !== undefined ? room.id : room.directory));
+function channelID(channel) {
+  return text(channel && (channel.id !== undefined ? channel.id : channel.directory));
 }
 
-function roomName(room) {
+function channelName(channel) {
+  const name = text(channel && channel.name).trim();
+  if (name) return name;
+  const directory = text(channel && channel.directory) || channelID(channel);
+  return baseName(directory) || directory || "channel";
+}
+
+function channelKind(channel) {
+  return text(channel && channel.kind) === "group" ? "group" : "room";
+}
+
+function channelTopic(channel) {
+  return text(channel && channel.topic).trim();
+}
+
+function sessionValues(sessions) {
+  if (sessions instanceof Map) return Array.from(sessions.values());
+  return Array.isArray(sessions) ? sessions : [];
+}
+
+function sessionFor(sessions, id) {
+  const key = text(id);
+  if (!key) return null;
+  if (sessions instanceof Map) return sessions.get(key) || null;
+  return sessionValues(sessions).find((session) => text(session.id) === key) || null;
+}
+
+// Until the hub ships a channels array, treat each room as a virtual room channel.
+function channelsFromRooms(rooms) {
+  const channels = [];
+  const seen = new Set();
+  for (const room of rooms) {
+    const directory = text(room && room.directory);
+    const id = text(room && room.id) || (directory ? "room:" + directory : "");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    channels.push({
+      id,
+      kind: "room",
+      name: roomBasename(room),
+      directory,
+      memberIDs: Array.isArray(room && room.memberIDs) ? room.memberIDs : [],
+    });
+  }
+  return channels;
+}
+
+function roomBasename(room) {
   const name = text(room && room.name).trim();
   if (name) return name;
-  const directory = text(room && room.directory) || roomID(room);
+  const directory = text(room && room.directory) || text(room && room.id);
   return baseName(directory) || directory || "room";
 }
 
-function roomMembers(room, sessions) {
+function channelMembers(channel, sessions) {
   const ids = new Set();
-  if (room && Array.isArray(room.memberIDs)) {
-    for (const id of room.memberIDs) {
+  if (channel && Array.isArray(channel.memberIDs)) {
+    for (const id of channel.memberIDs) {
       const value = text(id);
       if (value) ids.add(value);
     }
   }
-  if (!ids.size) {
-    const directory = text(room && room.directory);
+  // Only virtual room channels infer membership from the directory; a group
+  // channel's membership is exactly its memberIDs list.
+  if (!ids.size && channelKind(channel) === "room") {
+    const directory = text(channel && channel.directory);
     if (directory) {
-      for (const session of sessions) {
+      for (const session of sessionValues(sessions)) {
         if (sameDirectory(session.directory, directory)) ids.add(text(session.id));
       }
     }
@@ -240,109 +298,201 @@ function roomMembers(room, sessions) {
   return ids;
 }
 
-function messagesForRoom(snap, room) {
-  if (!room) return snap.messages;
-  const members = roomMembers(room, snap.sessions);
-  const directory = text(room.directory);
+function channelActiveCount(channel, sessions) {
+  const declared = Number(channel && channel.active);
+  if (Number.isFinite(declared) && declared >= 0) return declared;
+  let active = 0;
+  for (const id of channelMembers(channel, sessions)) {
+    const session = sessionFor(sessions, id);
+    const activity = normalizeActivity(session && session.activity, session && session.status);
+    if (activity === "working" || activity === "speaking" || activity === "thinking") active += 1;
+  }
+  return active;
+}
+
+function pad2(value) {
+  const number = Math.max(0, Math.floor(Number(value) || 0));
+  return String(number).padStart(2, "0");
+}
+
+function countBadge(active, total) {
+  return pad2(active) + " / " + pad2(total);
+}
+
+function selectedChannel(snap) {
+  if (!snap || !state.selectedChannel) return null;
+  return snap.channels.find((channel) => channelID(channel) === state.selectedChannel) || null;
+}
+
+function channelMessageMatches(message, channel) {
+  const to = message && message.to;
+  if (!to || to.kind !== "channel") return false;
+  const id = text(to.channelID);
+  if (id) return id === channelID(channel);
+  const name = text(to.channelName || to.name).trim().toLowerCase();
+  return Boolean(name) && name === channelName(channel).toLowerCase();
+}
+
+function messagesForChannel(snap, channel) {
+  if (!channel) return snap.messages;
+  if (channelKind(channel) === "group") {
+    return snap.messages.filter((message) => channelMessageMatches(message, channel));
+  }
+  // Virtual room channels keep legacy directory broadcasts and member traffic.
+  // Group-channel messages belong to their own channel transcript.
+  const members = channelMembers(channel, snap.sessions);
+  const directory = text(channel.directory);
   return snap.messages.filter((message) => {
+    const to = message.to;
+    if (to && to.kind === "channel") return false;
     const fromID = text(message.from && message.from.sessionID);
     if (fromID && members.has(fromID)) return true;
-    const to = message.to;
     if (to && to.kind === "session" && members.has(text(to.sessionID))) return true;
     if (to && to.kind === "directory" && directory && sameDirectory(to.directory, directory)) return true;
     return false;
   });
 }
 
-// Rooms -------------------------------------------------------------------
+// Channels ----------------------------------------------------------------
 
-function selectRoom(id) {
-  if (state.selectedRoom === id) return;
-  state.selectedRoom = id;
+function selectChannel(id) {
+  if (state.selectedChannel === id) return;
+  state.selectedChannel = id;
   renderAll();
 }
 
-function roomButton(options) {
-  const active = options.isAll ? state.selectedRoom === null : state.selectedRoom === options.id;
-  const button = el("button", "room" + (active ? " is-active" : ""));
+function channelButton(channel, sessions) {
+  const id = channelID(channel);
+  const name = channelName(channel);
+  const path = text(channel.directory) || channelTopic(channel) || id || "unknown channel";
+  const active = state.selectedChannel === id;
+  const members = channelMembers(channel, sessions);
+  const activeCount = Math.min(channelActiveCount(channel, sessions), members.size);
+  const badgeText = countBadge(activeCount, members.size);
+
+  const button = el("button", "channel" + (active ? " is-active" : ""));
   button.type = "button";
-  button.dataset.roomKey = options.key;
+  button.dataset.channelKey = id;
+  button.dataset.channelKind = channelKind(channel);
   button.setAttribute("aria-pressed", active ? "true" : "false");
   if (active) button.setAttribute("aria-current", "true");
-  button.title = options.name + "\n" + options.path;
+  button.title =
+    name +
+    "\n" +
+    path +
+    "\n" +
+    plural(activeCount, "active member", "active members") +
+    " · " +
+    plural(members.size, "member", "members");
 
-  const hash = el("span", "room-hash", options.isAll ? "◈" : "#");
-  hash.setAttribute("aria-hidden", "true");
+  const speaker = el("span", "channel-speaker", "🔊");
+  speaker.setAttribute("aria-hidden", "true");
 
-  const main = el("span", "room-main");
-  main.append(
-    el("span", "room-name", options.name),
-    el("span", "room-path", options.path),
-  );
+  const main = el("span", "channel-main");
+  main.append(el("span", "channel-name", name), el("span", "channel-path", path));
 
-  const count = el("span", "room-count", String(options.count));
-  count.title = plural(options.count, "member", "members");
+  const badge = el("span", "channel-badge", badgeText);
+  badge.title =
+    plural(activeCount, "active", "active") + " of " + plural(members.size, "member", "members");
+  badge.setAttribute("aria-label", badgeText + " active members");
 
-  button.append(hash, main, count);
-  button.addEventListener("click", () => selectRoom(options.isAll ? null : options.id));
+  button.append(speaker, main, badge);
+  button.addEventListener("click", () => selectChannel(id));
   return button;
 }
 
-function renderRooms(snap, sessions) {
-  const list = ui.roomList;
+function channelMemberCard(memberID, sessions) {
+  const id = text(memberID);
+  const session = sessionFor(sessions, id);
+  const activity = normalizeActivity(session && session.activity, session && session.status);
+  const title = memberTitle(session, id);
+  const agent = text(session && session.agent).trim() || "agent";
+
+  const row = el("div", "channel-member");
+  row.dataset.activity = activity;
+  row.setAttribute("role", "listitem");
+  row.setAttribute("aria-label", [title, agent, ACTIVITY_LABEL[activity]].filter(Boolean).join(", "));
+  row.title = [title, agent, id].filter(Boolean).join("\n");
+
+  row.append(
+    el("span", "dot dot-" + activity),
+    el("span", "channel-member-name", title),
+    el("span", "channel-member-agent", agent),
+  );
+  return row;
+}
+
+function memberTitle(session, memberID) {
+  const title = text(session && session.title).trim();
+  if (title) return title;
+  const agent = text(session && session.agent).trim();
+  if (agent) return agent;
+  return shortID(memberID || (session && session.id)) || "session";
+}
+
+function channelGroup(channel, sessions) {
+  const group = el("div", "channel-group");
+  group.dataset.channelKind = channelKind(channel);
+  group.append(channelButton(channel, sessions));
+
+  const memberList = el("div", "channel-members");
+  memberList.setAttribute("role", "list");
+  memberList.setAttribute("aria-label", "Members of " + channelName(channel));
+
+  const members = Array.from(channelMembers(channel, sessions));
+  const activityRank = { speaking: 0, thinking: 1, working: 2, waiting: 3, idle: 4, offline: 5 };
+  members.sort((left, right) => {
+    const leftSession = sessionFor(sessions, left);
+    const rightSession = sessionFor(sessions, right);
+    const leftActivity = normalizeActivity(leftSession && leftSession.activity, leftSession && leftSession.status);
+    const rightActivity = normalizeActivity(rightSession && rightSession.activity, rightSession && rightSession.status);
+    const byActivity = (activityRank[leftActivity] ?? 9) - (activityRank[rightActivity] ?? 9);
+    if (byActivity) return byActivity;
+    return memberTitle(leftSession, left).localeCompare(memberTitle(rightSession, right));
+  });
+  const shown = members.slice(0, CHANNEL_MEMBER_LIMIT);
+  for (const id of shown) memberList.append(channelMemberCard(id, sessions));
+  if (members.length > shown.length) {
+    const hidden = members.length - shown.length;
+    const more = el("div", "channel-member channel-member-more");
+    more.setAttribute("role", "listitem");
+    more.setAttribute("aria-label", "+" + hidden + " more members");
+    more.append(el("span", "channel-member-name", "+" + hidden + " more"));
+    memberList.append(more);
+  }
+
+  if (members.length) group.append(memberList);
+  return group;
+}
+
+function renderChannels(snap, sessions) {
+  const list = ui.channelList;
   if (!list) return;
 
   const focusKey =
     document.activeElement && list.contains(document.activeElement)
-      ? document.activeElement.dataset.roomKey
+      ? document.activeElement.dataset.channelKey
       : null;
 
   list.replaceChildren();
 
   if (!snap) {
-    setText(ui.roomCount, "—");
-    list.append(el("div", "room-empty", "Waiting for rooms…"));
+    setText(ui.channelCount, "—");
+    list.append(el("div", "channel-empty", "Waiting for channels…"));
     return;
   }
 
-  setText(ui.roomCount, snap.rooms.length);
+  setText(ui.channelCount, snap.channels.length);
 
-  const allMembers = new Set();
-  for (const room of snap.rooms) {
-    for (const id of roomMembers(room, sessions)) allMembers.add(id);
-  }
-  for (const session of snap.sessions) allMembers.add(text(session.id));
+  for (const channel of snap.channels) list.append(channelGroup(channel, sessions));
 
-  list.append(
-    roomButton({
-      isAll: true,
-      key: "__all__",
-      name: "All rooms",
-      path: "Every room on this machine",
-      count: allMembers.size,
-    }),
-  );
-
-  for (const room of snap.rooms) {
-    list.append(
-      roomButton({
-        isAll: false,
-        id: roomID(room),
-        key: roomID(room),
-        name: roomName(room),
-        path: text(room.directory) || roomID(room) || "unknown folder",
-        count: roomMembers(room, sessions).size,
-      }),
-    );
-  }
-
-  if (!snap.rooms.length) {
-    list.append(el("div", "room-empty", "No rooms yet."));
+  if (!snap.channels.length) {
+    list.append(el("div", "channel-empty", "No channels yet."));
   }
 
   if (focusKey) {
-    for (const child of list.children) {
-      if (child.dataset && child.dataset.roomKey === focusKey && typeof child.focus === "function") {
+    for (const child of list.querySelectorAll(".channel")) {
+      if (child.dataset && child.dataset.channelKey === focusKey && typeof child.focus === "function") {
         child.focus({ preventScroll: true });
         break;
       }
@@ -384,6 +534,25 @@ function memberCard(session) {
   return card;
 }
 
+function channelRailSessions(snap, channel) {
+  if (!channel) return snap.sessions;
+  const live = sessionMap(snap);
+  const sessions = [];
+  for (const id of channelMembers(channel, snap.sessions)) {
+    sessions.push(
+      live.get(id) || {
+        id,
+        title: "",
+        agent: "",
+        status: "offline",
+        activity: "offline",
+        directory: text(channel.directory),
+      },
+    );
+  }
+  return sessions;
+}
+
 function renderMembers(snap) {
   const wrap = ui.memberGroups;
   if (!wrap) return;
@@ -395,10 +564,12 @@ function renderMembers(snap) {
     return;
   }
 
-  setText(ui.memberCount, snap.sessions.length);
+  const channel = selectedChannel(snap);
+  const visibleSessions = channelRailSessions(snap, channel);
+  setText(ui.memberCount, visibleSessions.length);
 
   const groups = new Map(ACTIVITY_ORDER.map((activity) => [activity, []]));
-  for (const session of snap.sessions) {
+  for (const session of visibleSessions) {
     groups.get(normalizeActivity(session.activity, session.status)).push(session);
   }
 
@@ -430,7 +601,14 @@ function renderMembers(snap) {
   }
 
   if (!rendered) {
-    wrap.append(railEmpty("No members yet", "Sessions appear here as soon as the hub knows about them."));
+    wrap.append(
+      railEmpty(
+        channel ? "No members in this channel" : "No members yet",
+        channel
+          ? "Join the channel with agentmessage_channel to appear here."
+          : "Sessions appear here as soon as the hub knows about them.",
+      ),
+    );
   }
 }
 
@@ -457,24 +635,38 @@ function renderHeader(snap, sessions) {
     setText(ui.transcriptHeading, "Agent Lounge");
     setText(ui.transcriptPath, "Waiting for the hub");
     if (ui.transcriptPath) ui.transcriptPath.title = "";
+    if (ui.transcriptTopic) {
+      ui.transcriptTopic.hidden = true;
+      setText(ui.transcriptTopic, "");
+      ui.transcriptTopic.title = "";
+    }
     if (ui.transcriptMeta) ui.transcriptMeta.replaceChildren();
     return;
   }
 
-  const room = snap.rooms.find((entry) => roomID(entry) === state.selectedRoom) || null;
-  const title = room ? "#" + roomName(room) : "All rooms";
-  const path = room
-    ? text(room.directory) || roomID(room) || "unknown folder"
-    : plural(snap.rooms.length, "room", "rooms") + " on this machine";
+  const channel = selectedChannel(snap);
+  const title = channel
+    ? (channelKind(channel) === "group" ? "🔊 " + channelName(channel) : "#" + channelName(channel))
+    : "Agent Lounge";
+  const topic = channel ? channelTopic(channel) : "";
+  const path = channel
+    ? text(channel.directory) || channelID(channel) || "unknown channel"
+    : plural(snap.channels.length, "channel", "channels") + " on this machine";
 
   setText(ui.transcriptHeading, title);
   setText(ui.transcriptPath, path);
   if (ui.transcriptPath) ui.transcriptPath.title = path;
 
-  const members = room
-    ? roomMembers(room, sessions).size
+  if (ui.transcriptTopic) {
+    ui.transcriptTopic.hidden = !topic;
+    setText(ui.transcriptTopic, topic);
+    ui.transcriptTopic.title = topic;
+  }
+
+  const members = channel
+    ? channelMembers(channel, sessions).size
     : new Set(snap.sessions.map((session) => text(session.id))).size;
-  const messages = messagesForRoom(snap, room);
+  const messages = messagesForChannel(snap, channel);
   const askIDs = new Set(
     messages.filter((message) => message.kind === "ask").map((message) => text(message.id)),
   );
@@ -487,6 +679,9 @@ function renderHeader(snap, sessions) {
     metaPill(members, members === 1 ? "member" : "members"),
     metaPill(messages.length, messages.length === 1 ? "message" : "messages"),
   ];
+  if (channel && channelKind(channel) === "group" && Number.isFinite(Number(channel.active))) {
+    pills.push(metaPill(Number(channel.active), "active"));
+  }
   if (openAsks) pills.push(metaPill(openAsks, openAsks === 1 ? "ask waiting" : "asks waiting", true));
   ui.transcriptMeta.replaceChildren(...pills);
 }
@@ -501,6 +696,9 @@ function destinationLabel(to, sessions) {
     const session = sessions.get(text(to.sessionID));
     return session ? sessionName(session) : shortID(to.sessionID);
   }
+  if (to.kind === "channel") {
+    return "🔊 " + (text(to.channelName || to.name).trim() || shortID(to.channelID) || "channel");
+  }
   return "";
 }
 
@@ -511,6 +709,11 @@ function destinationFull(to, sessions) {
     const id = text(to.sessionID);
     const session = sessions.get(id);
     return session ? sessionName(session) + " (" + id + ")" : id;
+  }
+  if (to.kind === "channel") {
+    const name = text(to.channelName || to.name).trim() || text(to.channelID) || "channel";
+    const id = text(to.channelID);
+    return id ? name + " (" + id + ")" : name;
   }
   return "";
 }
@@ -741,12 +944,10 @@ function renderTranscript(snap, sessions) {
 
   const previousTop = container.scrollTop;
   const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
-  const room = snap && state.selectedRoom
-    ? snap.rooms.find((entry) => roomID(entry) === state.selectedRoom) || null
-    : null;
-  const roomKey = room ? roomID(room) : null;
-  const roomChanged = state.lastRenderedRoom !== roomKey;
-  state.lastRenderedRoom = roomKey;
+  const channel = snap ? selectedChannel(snap) : null;
+  const channelKey = channel ? channelID(channel) : null;
+  const channelChanged = state.lastRenderedChannel !== channelKey;
+  state.lastRenderedChannel = channelKey;
 
   container.replaceChildren();
 
@@ -768,20 +969,23 @@ function renderTranscript(snap, sessions) {
     return;
   }
 
-  const filtered = messagesForRoom(snap, room);
+  const filtered = messagesForChannel(snap, channel);
   const messages = filtered.slice(-200).sort((left, right) => (Number(left.ts) || 0) - (Number(right.ts) || 0));
 
   if (!messages.length) {
     let title = "Quiet in the lounge";
     let body = "No messages yet. Agents can call agentmessage_send to start a conversation.";
-    if (!snap.rooms.length) {
-      title = "No rooms yet";
+    if (!snap.channels.length) {
+      title = "No channels yet";
       body = "Start or resume an OpenCode session that uses agentmessage to see it here.";
-    } else if (room) {
-      title = "No messages in #" + roomName(room) + " yet";
-      body = "Messages sent to this room's sessions will appear here.";
+    } else if (channel) {
+      title = "No messages in #" + channelName(channel) + " yet";
+      body =
+        channelKind(channel) === "group"
+          ? "Messages sent to channel:" + channelName(channel) + " will appear here."
+          : "Messages sent to this room's sessions will appear here.";
     }
-    container.append(emptyState(title, body, room ? "◇" : "◌", false));
+    container.append(emptyState(title, body, channel ? "◇" : "◌", false));
     return;
   }
 
@@ -794,7 +998,7 @@ function renderTranscript(snap, sessions) {
     if (message.kind === "ask") {
       const card = renderAsk(message, 0, ctx);
       if (card) container.append(card);
-    } else if (message.kind === "note") {
+    } else if (message.kind === "note" && !(message.to && message.to.kind === "channel")) {
       ctx.rendered.add(key);
       container.append(renderNote(message));
     } else {
@@ -803,7 +1007,7 @@ function renderTranscript(snap, sessions) {
     }
   }
 
-  if (roomChanged || nearBottom) {
+  if (channelChanged || nearBottom) {
     container.scrollTop = container.scrollHeight;
   } else {
     container.scrollTop = previousTop;
@@ -816,7 +1020,7 @@ function renderStats(snap) {
   if (!snap) {
     setText(ui.statAgents, "—");
     setText(ui.statActive, "—");
-    setText(ui.statRooms, "—");
+    setText(ui.statChannels, "—");
     setText(ui.statMessages, "—");
     return;
   }
@@ -828,7 +1032,7 @@ function renderStats(snap) {
 
   setText(ui.statAgents, snap.sessions.length);
   setText(ui.statActive, active);
-  setText(ui.statRooms, snap.rooms.length);
+  setText(ui.statChannels, snap.channels.length);
   setText(ui.statMessages, snap.messages.length);
 }
 
@@ -839,7 +1043,7 @@ function updateStatusTime() {
       ui.statusCounts,
       plural(snap.sessions.length, "agent", "agents") +
         " · " +
-        plural(snap.rooms.length, "room", "rooms") +
+        plural(snap.channels.length, "channel", "channels") +
         " · " +
         plural(snap.messages.length, "message", "messages"),
     );
@@ -919,21 +1123,23 @@ function renderAll() {
   renderStats(snap);
   renderHeader(snap, sessions);
 
-  const roomSignature = snap
+  const channelSignature = snap
     ? JSON.stringify({
-        selected: state.selectedRoom,
-        rooms: snap.rooms,
+        selected: state.selectedChannel,
+        channels: snap.channels,
         sessions: snap.sessions.map((session) => text(session.id)),
       })
     : "empty";
-  if (roomSignature !== state.signatures.rooms) {
-    renderRooms(snap, sessions);
-    state.signatures.rooms = roomSignature;
+  if (channelSignature !== state.signatures.channels) {
+    renderChannels(snap, sessions);
+    state.signatures.channels = channelSignature;
   }
 
   const memberSignature = snap
-    ? snap.sessions
-        .map((session) =>
+    ? JSON.stringify({
+        selected: state.selectedChannel,
+        members: snap.channels.map((channel) => [channelID(channel), channel.memberIDs || []]),
+        sessions: snap.sessions.map((session) =>
           [
             text(session.id),
             text(session.title),
@@ -943,8 +1149,8 @@ function renderAll() {
             text(session.activity),
             text(session.tool),
           ].join("\u0001"),
-        )
-        .join("\u0002")
+        ),
+      })
     : "empty";
   if (memberSignature !== state.signatures.members) {
     renderMembers(snap);
@@ -957,8 +1163,8 @@ function renderAll() {
     const messageStamp = last ? text(last.id) + "@" + text(last.ts) : "none";
     const askStamp = snap.asks.map((ask) => text(ask.id) + "=" + text(ask.replies)).join(",");
     transcriptSignature = JSON.stringify([
-      state.selectedRoom,
-      snap.rooms,
+      state.selectedChannel,
+      snap.channels,
       snap.messages.length,
       messageStamp,
       askStamp,
@@ -977,8 +1183,15 @@ function applySnapshot(raw) {
   state.snapshot = snap;
   state.lastUpdate = Date.now();
 
-  if (state.selectedRoom !== null && !snap.rooms.some((room) => roomID(room) === state.selectedRoom)) {
-    state.selectedRoom = null;
+  if (
+    state.selectedChannel !== null &&
+    !snap.channels.some((channel) => channelID(channel) === state.selectedChannel)
+  ) {
+    state.selectedChannel = null;
+  }
+  // Default to the first channel and keep the selection stable across snapshots.
+  if (state.selectedChannel === null && snap.channels.length) {
+    state.selectedChannel = channelID(snap.channels[0]);
   }
 
   renderAll();

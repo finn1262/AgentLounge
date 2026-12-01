@@ -1,6 +1,6 @@
 {
   "name": "agentmessage",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Local agent-to-agent messaging for OpenCode sessions",
@@ -12,7 +12,10 @@
     "README.md"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:channels": "node scripts/smoke-channels.mjs",
+    "check:ui": "node scripts/check-ui.mjs",
+    "check:rune": "node scripts/check-rune.mjs"
   },
   "dependencies": {
     "@opencode/plugin": "2.4.3"

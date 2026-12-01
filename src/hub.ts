@@ -5,9 +5,27 @@ import { listSessions, statusOf, type SessionInfo } from "./peers"
 
 export type Activity = "speaking" | "thinking" | "working" | "waiting" | "idle" | "offline"
 
+export type HubMessageTo =
+  | { kind: "session"; sessionID: string }
+  | { kind: "directory"; directory: string }
+  | { kind: "channel"; channelID: string; channelName: string }
+
+export interface HubChannel {
+  id: string
+  name: string
+  directory: string
+  kind: "group" | "room"
+  topic?: string
+  createdBy?: string
+  createdAt?: number
+  memberIDs: string[]
+  active: number
+}
+
 export interface HubSnapshot {
   ts: number
   rooms: { id: string; name: string; directory: string; memberIDs: string[] }[]
+  channels: HubChannel[]
   sessions: {
     id: string
     parentID?: string
@@ -23,7 +41,7 @@ export interface HubSnapshot {
     id: string
     ts: number
     from: { sessionID: string; title?: string; agent?: string }
-    to: { kind: "session" | "directory"; sessionID?: string; directory?: string }
+    to: HubMessageTo
     text: string
     preview: string
     replyTo?: string
@@ -305,9 +323,10 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
   }
 
   async function snapshot(): Promise<HubSnapshot> {
-    const [messages, participants] = await Promise.all([
+    const [messages, participants, groupChannels] = await Promise.all([
       store.messages().catch(() => [] as store.Message[]),
       store.participants().catch(() => [] as store.Participant[]),
+      store.channels().catch(() => [] as store.Channel[]),
     ])
     const seen = new Map(participants.map((participant) => [participant.sessionID, participant]))
 
@@ -354,14 +373,49 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       }))
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
 
+    const working = new Set(rows.filter((row) => row.status === "working").map((row) => row.id))
+    const channels: HubSnapshot["channels"] = [
+      ...groupChannels.map((channel) => ({
+        id: channel.id,
+        name: channel.name,
+        directory: channel.directory,
+        kind: "group" as const,
+        ...(channel.topic ? { topic: channel.topic } : {}),
+        ...(channel.createdBy ? { createdBy: channel.createdBy } : {}),
+        ...(channel.createdAt !== undefined ? { createdAt: channel.createdAt } : {}),
+        memberIDs: [...channel.members],
+        active: channel.members.filter((id) => working.has(id)).length,
+      })),
+      ...[...grouped.entries()].map(([directory, memberIDs]) => ({
+        id: "room:" + directory,
+        name: basename(directory) || directory,
+        directory,
+        kind: "room" as const,
+        memberIDs,
+        active: memberIDs.filter((id) => working.has(id)).length,
+      })),
+    ]
+    channels.sort(
+      (a, b) =>
+        (a.kind === b.kind ? 0 : a.kind === "group" ? -1 : 1) ||
+        a.name.localeCompare(b.name) ||
+        a.id.localeCompare(b.id),
+    )
+
     const mapped: HubSnapshot["messages"] = messages.slice(-MESSAGE_LIMIT).map((message) => {
       const from: HubSnapshot["messages"][number]["from"] = { sessionID: message.from.sessionID }
       if (message.from.title) from.title = message.from.title
       if (message.from.agent) from.agent = message.from.agent
-      const to: HubSnapshot["messages"][number]["to"] =
+      const to: HubMessageTo =
         message.to.kind === "session"
           ? { kind: "session", sessionID: message.to.sessionID }
-          : { kind: "directory", directory: message.to.directory }
+          : message.to.kind === "channel"
+            ? {
+                kind: "channel",
+                channelID: message.to.channelID,
+                channelName: message.to.name,
+              }
+            : { kind: "directory", directory: message.to.directory }
       const entry: HubSnapshot["messages"][number] = {
         id: message.id,
         ts: message.ts,
@@ -395,7 +449,7 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       asks.push(ask)
     }
 
-    return { ts: Date.now(), rooms, sessions: rows, messages: mapped, asks }
+    return { ts: Date.now(), rooms, channels, sessions: rows, messages: mapped, asks }
   }
 
   await seed()

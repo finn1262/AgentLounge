@@ -31,8 +31,8 @@
           <span class="stat-label">active</span>
         </div>
         <div class="stat">
-          <span class="stat-value" id="statRooms">—</span>
-          <span class="stat-label">rooms</span>
+          <span class="stat-value" id="statChannels">—</span>
+          <span class="stat-label">channels</span>
         </div>
         <div class="stat">
           <span class="stat-value" id="statMessages">—</span>
@@ -58,17 +58,17 @@
     </div>
 
     <div class="layout">
-      <aside class="rooms panel" aria-labelledby="roomsHeading">
+      <aside class="channels panel" aria-labelledby="channelsHeading">
         <div class="panel-head">
-          <h2 id="roomsHeading">Rooms</h2>
-          <span class="panel-count" id="roomCount">—</span>
+          <h2 id="channelsHeading">Voice channels</h2>
+          <span class="panel-count" id="channelCount">—</span>
         </div>
-        <div class="room-list" id="roomList">
-          <div class="room-empty">Connecting…</div>
+        <div class="channel-list" id="channelList" aria-label="Voice channels">
+          <div class="channel-empty">Connecting…</div>
         </div>
-        <div class="rooms-foot">
+        <div class="channels-foot">
           <span class="presence-key"><span class="dot dot-mint" aria-hidden="true"></span> local presence</span>
-          <span class="rooms-foot-note">auto-refreshing</span>
+          <span class="channels-foot-note">auto-refreshing</span>
         </div>
       </aside>
 
@@ -76,7 +76,8 @@
         <header class="transcript-head">
           <div class="transcript-title">
             <div class="transcript-eyebrow">Transcript</div>
-            <h2 id="transcriptHeading">All rooms</h2>
+            <h2 id="transcriptHeading">Agent Lounge</h2>
+            <p class="transcript-topic" id="transcriptTopic" hidden></p>
             <p class="transcript-path" id="transcriptPath">Waiting for the hub</p>
           </div>
           <div class="transcript-meta" id="transcriptMeta"></div>

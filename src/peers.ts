@@ -19,6 +19,15 @@ export interface Peer {
   address: string
 }
 
+export interface ChannelSummary {
+  id: string
+  name: string
+  address: string
+  kind: "group" | "room"
+  joined: boolean
+  member_count: number
+}
+
 export interface PeerView {
   me: Peer
   parent?: Peer
@@ -26,11 +35,13 @@ export interface PeerView {
   children: Peer[]
   projectPeers: Peer[]
   roles: { agent: string; count: number; address: string }[]
+  channels: ChannelSummary[]
 }
 
 export type Target =
   | { kind: "session"; info: SessionInfo; label: string }
   | { kind: "directory"; directory: string; label: string }
+  | { kind: "channel"; channel: store.Channel; label: string }
   | { kind: "many"; infos: SessionInfo[]; label: string; selector: string }
 
 const LIST_LIMIT = 100
@@ -125,7 +136,51 @@ export async function peers(ctx: Plugin.Context, selfID: string): Promise<PeerVi
     .map(([agent, count]) => ({ agent, count, address: "role:" + agent }))
     .sort((a, b) => b.count - a.count || a.agent.localeCompare(b.agent))
 
-  return { me, parent, siblings, children, projectPeers: project, roles }
+  return {
+    me,
+    parent,
+    siblings,
+    children,
+    projectPeers: project,
+    roles,
+    channels: await channelSummaries(ctx, self),
+  }
+}
+
+export async function channelSummaries(
+  ctx: Plugin.Context,
+  self: SessionInfo,
+): Promise<ChannelSummary[]> {
+  const selfID = idOf(self)
+  const directory = directoryOf(self)
+  const groups = (await store.channels())
+    .filter((channel) => channel.members.includes(selfID) || store.sameDirectory(channel.directory, directory))
+    .map((channel) => ({
+      id: channel.id,
+      name: channel.name,
+      address: "channel:" + channel.name,
+      kind: "group" as const,
+      joined: channel.members.includes(selfID),
+      member_count: channel.members.length,
+    }))
+  const roomName = basename(directory) || directory || "room"
+  let roomMembers = 0
+  try {
+    roomMembers = (await listSessions(ctx, { directory })).length
+  } catch {
+    // A missing session listing still leaves the virtual room in place.
+  }
+  return [
+    ...groups,
+    {
+      id: "room:" + directory,
+      name: roomName,
+      address: "#" + roomName,
+      kind: "room",
+      joined: true,
+      member_count: roomMembers,
+    },
+  ]
 }
 
 export async function resolveAddress(
@@ -137,7 +192,7 @@ export async function resolveAddress(
   const value = String(raw ?? "").trim()
   if (!value) {
     throw new Error(
-      "Address is required: self, parent, children, siblings, role:<agent>, title:<text>, #<folder>, or a session id.",
+      "Address is required: self, parent, children, siblings, role:<agent>, title:<text>, #<folder>, channel:<name>, @<name>, or a session id.",
     )
   }
   if (value.toLowerCase() === "self" || value === selfID) {
@@ -145,6 +200,16 @@ export async function resolveAddress(
   }
 
   const needle = value.toLowerCase()
+  if (needle.startsWith("channel:") || value.startsWith("@")) {
+    const name = value.startsWith("@")
+      ? value.slice(1).trim()
+      : value.slice(value.indexOf(":") + 1).trim()
+    if (!name) throw new Error("channel: needs a channel name. Call agentmessage_channels.")
+    const channel = await store.findChannel(name, selfID, directoryOf(self))
+    if (!channel) throw new Error('No channel "' + name + '". Call agentmessage_channels.')
+    return { kind: "channel", channel, label: "channel:" + channel.name }
+  }
+
   const family = await loadFamily(ctx, self)
 
   if (needle === "parent") {
