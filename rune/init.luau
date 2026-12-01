@@ -13,6 +13,7 @@ return plugin.defineWindow(function(ctx)
     local Layout = ctx:GetService("Layout")
 
     local changed = ctx:CreateSignal()
+    local search = ctx:CreateEditor("")
     local state = {
         disposed = false,
         generation = 0,
@@ -23,7 +24,17 @@ return plugin.defineWindow(function(ctx)
         sessionID = nil :: string?,
         snapshot = nil :: any,
         channelID = nil :: string?,
+        lastUpdated = nil :: number?,
+        query = search:Text(),
+        narrowChat = false,
     }
+
+    search.Changed:Connect(function(value)
+        if state.disposed then return end
+        state.query = tostring(value or "")
+        changed:Fire()
+    end)
+
     local titlebar: any = nil
     local ticks = 0
 
@@ -67,6 +78,14 @@ return plugin.defineWindow(function(ctx)
             end
         end
         return out
+    end
+
+    local function sessionsByID(): { [string]: any }
+        local map: { [string]: any } = {}
+        for _, session in ipairs(knownSessions()) do
+            if type(session.id) == "string" and session.id ~= "" then map[session.id] = session end
+        end
+        return map
     end
 
     -- Discord-style presence: an agent is "in" the channel only while it is in a live turn.
@@ -153,8 +172,37 @@ return plugin.defineWindow(function(ctx)
         return out
     end
 
+    -- Every known session that belongs to the channel, including idle ones.
+    -- Used for search, member totals and the transcript header; never for the
+    -- live talking stack.
+    local function allMembers(channel: any): { any }
+        local out = {}
+        if type(channel) ~= "table" then return out end
+        local map = sessionsByID()
+        local seen: { [string]: boolean } = {}
+        for _, id in ipairs(memberIDs(channel)) do
+            local session = map[id]
+            if session ~= nil and not seen[id] then
+                seen[id] = true
+                table.insert(out, session)
+            end
+        end
+        return out
+    end
+
+    local function totalCount(channel: any): number
+        if type(channel) ~= "table" then return 0 end
+        local ids = memberIDs(channel)
+        if #ids > 0 then return #ids end
+        if type(channel.memberIDs) == "table" then return #channel.memberIDs end
+        return 0
+    end
+
     local function activeCount(channel: any): number
         if type(channel) ~= "table" then return 0 end
+        local declared = tonumber(channel.active)
+        if declared ~= nil and declared >= 0 then return math.floor(declared) end
+        if type(channel.activeMemberIDs) == "table" then return #channel.activeMemberIDs end
         return #members(channel)
     end
 
@@ -219,6 +267,96 @@ return plugin.defineWindow(function(ctx)
         return out
     end
 
+    local function lastMessage(channel: any): any?
+        local list = channelMessages(channel)
+        if #list == 0 then return nil end
+        return list[#list]
+    end
+
+    local function allMessages(): { any }
+        local snapshot = state.snapshot
+        local out = {}
+        if type(snapshot) ~= "table" or type(snapshot.messages) ~= "table" then return out end
+        for _, message in ipairs(snapshot.messages) do
+            if type(message) == "table" then table.insert(out, message) end
+        end
+        return out
+    end
+
+    local function cleanQuery(): string
+        return string.match(tostring(state.query or ""), "^%s*(.-)%s*$") or ""
+    end
+
+    -- Search covers the channel name, topic, directory and every member title,
+    -- agent id and session id. Matching is a plain case-insensitive substring.
+    local function matchesSearch(channel: any): boolean
+        local query = string.lower(cleanQuery())
+        if query == "" then return true end
+        if type(channel) ~= "table" then return false end
+        local haystack = string.lower(
+            tostring(channel.name or "") .. " " ..
+            tostring(channel.topic or "") .. " " ..
+            tostring(channel.directory or "")
+        )
+        if string.find(haystack, query, 1, true) then return true end
+        for _, session in ipairs(allMembers(channel)) do
+            local who = string.lower(
+                tostring(session.title or "") .. " " ..
+                tostring(session.agent or "") .. " " ..
+                tostring(session.id or "")
+            )
+            if string.find(who, query, 1, true) then return true end
+        end
+        for _, id in ipairs(memberIDs(channel)) do
+            if string.find(string.lower(id), query, 1, true) then return true end
+        end
+        return false
+    end
+
+    local function connection(): any
+        local updated = state.lastUpdated
+        local age: number? = nil
+        if updated ~= nil then age = math.max(0, os.time() - updated) end
+        if state.error ~= nil then
+            if state.loaded then
+                return {
+                    state = "reconnecting",
+                    label = "Reconnecting",
+                    color = "status-warning",
+                    detail = state.error,
+                }
+            end
+            return {
+                state = "offline",
+                label = "Offline",
+                color = "status-danger",
+                detail = state.error,
+            }
+        end
+        if not state.loaded then
+            return {
+                state = "reconnecting",
+                label = "Connecting",
+                color = "status-warning",
+                detail = "Waiting for the first lounge snapshot.",
+            }
+        end
+        if age ~= nil and age > 15 then
+            return {
+                state = "reconnecting",
+                label = "Reconnecting",
+                color = "status-warning",
+                detail = "The last snapshot is " .. tostring(age) .. "s old; retrying.",
+            }
+        end
+        return {
+            state = "live",
+            label = "Live",
+            color = "status-success",
+            detail = "Reading the agentmessage.lounge snapshot RPC.",
+        }
+    end
+
     local function chooseChannel(list: { any }, id: string?): string?
         if type(id) == "string" and id ~= "" then
             for _, channel in ipairs(list) do
@@ -272,6 +410,7 @@ return plugin.defineWindow(function(ctx)
                 state.snapshot = out
                 state.loaded = true
                 state.error = nil
+                state.lastUpdated = os.time()
                 state.channelID = chooseChannel(channels(), state.channelID)
             else
                 state.error = if ok then "The lounge RPC returned no snapshot." else tostring(out)
@@ -289,6 +428,7 @@ return plugin.defineWindow(function(ctx)
             state.sessionID = props.sessionId
             state.loading = false
             state.error = nil
+            state.narrowChat = false
             refresh(true)
         elseif not state.loaded and not state.loading and not state.error then
             refresh(true)
@@ -301,18 +441,38 @@ return plugin.defineWindow(function(ctx)
         snapshot = function() return state.snapshot end,
         channels = channels,
         members = members,
+        allMembers = allMembers,
         messages = channelMessages,
+        allMessages = allMessages,
+        lastMessage = lastMessage,
         activeCount = activeCount,
+        totalCount = totalCount,
         globalActive = globalActive,
         channelKind = channelKind,
         channelKey = channelKey,
         channelID = function() return state.channelID end,
         selectedChannel = selectedChannel,
         selectedChannelID = selectedChannelID,
+        searchEditor = search,
+        query = cleanQuery,
+        matchesSearch = matchesSearch,
+        clearSearch = function()
+            search:SetText("")
+            state.query = ""
+            changed:Fire()
+        end,
+        lastUpdated = function() return state.lastUpdated end,
+        connection = connection,
+        narrowChat = function() return state.narrowChat end,
+        backToList = function()
+            if not state.narrowChat then return end
+            state.narrowChat = false
+            changed:Fire()
+        end,
         refresh = function() refresh(false) end,
         selectChannel = function(id: string)
-            if state.channelID == id then return end
             state.channelID = id
+            state.narrowChat = true
             changed:Fire()
         end,
     }

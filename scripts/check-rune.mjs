@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Assert the Agent Lounge Rune plugin: manifest, RPC id, required files,
-// /lounge command, voice-channel labels, member nesting and a substantial view.
+// /lounge command, the redesigned reading surface, responsive panes, search,
+// channel cards, message grouping and the read-only contract.
 // No dependencies; exits 0 when everything is present.
 
 import { existsSync, readFileSync } from "node:fs"
@@ -77,20 +78,45 @@ check(init.includes("RoutedChanged"), "refreshes on routed change")
 check(init.includes("isTalking"), "active-only presence")
 check(init.includes("activeMemberIDs"), "uses active channel member ids")
 check(init.includes("memberIDs(channel)"), "room history keeps full membership")
+check(init.includes("ctx:CreateEditor"), "search editor")
+check(init.includes("search.Changed"), "search editor signal")
+check(init.includes("lastUpdated"), "last updated timestamp")
+check(init.includes("matchesSearch"), "channel/member search matcher")
+check(init.includes("allMembers"), "full channel membership for search")
+check(init.includes("lastMessage"), "last message lookup for previews")
+check(init.includes("narrowChat"), "narrow-pane navigation state")
+check(init.includes("connection"), "live/reconnecting/offline state")
 
 const view = read("rune/view.luau") ?? ""
-check(view.includes('"Voice channels"'), "Voice channels heading")
-check(view.includes("🔊"), "speaker icon")
-check(view.includes("%02d") && view.includes('" talking"'), "active talking badge")
-check(!view.includes('" / "'), "no active/total fraction")
+check(view.includes('"Talking now"'), "Talking now section")
+check(view.includes('"Channels"'), "Channels section")
+check(view.includes('"Project rooms"'), "Project rooms section")
+check(view.includes("channelCard") && view.includes("avatarStack"), "rich channel cards")
+check(view.includes("STACK_LIMIT") && view.includes("+") && view.includes("more active members"), "overlapping avatar stack with +N")
+check(view.includes("avatar-text") && view.includes("avatarColor") && view.includes("initials"), "colored initials avatars")
+check(view.includes("env.matchesSearch") && view.includes("session.title"), "search by name, topic and member title")
+check(view.includes("No channels match"), "empty search state")
+check(view.includes("No channels yet"), "no-channel state")
+check(view.includes("dateSeparator") && view.includes('"Today"') && view.includes('"Yesterday"'), "date separators")
+check(view.includes("GROUP_WINDOW_SECONDS") && view.includes("grouped"), "5 minute message grouping")
+check(view.includes('message.kind == "ask"') && view.includes('message.kind == "answer"'), "ask/answer badges")
+check(view.includes("replyQuote") && view.includes("snippet"), "reply reference with quoted snippet")
+check(view.includes("channelHeader") && view.includes("sticky channel header"), "sticky channel header")
+check(view.includes("SPLIT_MIN_WIDTH") && view.includes("splitBody") && view.includes("narrowBody"), "responsive two-pane and one-pane layout")
+check(view.includes("narrowChat") && view.includes("backToList"), "narrow transcript back action")
+check(view.includes("ui.field") && view.includes("channel-search"), "channel search input")
+check(view.includes("relativeUpdated") && view.includes("Updated"), "relative last-updated label")
+check(view.includes("connectionPill") && view.includes("status-danger"), "live/reconnecting/offline status dot")
+check(view.includes("globalActive"), "active-agent count")
+check(view.includes("Refresh"), "refresh action")
+check(view.includes("Read-only"), "read-only label")
 check(view.includes("No one is talking"), "quiet channel state")
-check(view.includes("env.members(channel)"), "nested channel members")
-check(view.includes("session.title") && view.includes("session.agent"), "member titles with agent fallback")
-check(view.includes('message.kind == "ask" or message.kind == "answer"'), "kind badge only for asks and answers")
+check(view.includes("env.members(channel)"), "active member stack source")
+check(view.includes("env.allMessages"), "reply lookup across the snapshot")
 check((view.match(/scrollY = true/g) ?? []).length >= 2, "independent scroll areas", String((view.match(/scrollY = true/g) ?? []).length))
 check(view.includes("v:Memo"), "view memoization")
-check(/read-only/i.test(view), "read-only label")
-check(view.length >= 9000, "substantial view", view.length + " chars")
+check(view.includes("v:Handler"), "interactive handlers")
+check(view.length >= 20000, "substantial view", view.length + " chars")
 
 const install = read("scripts/install-rune.mjs") ?? ""
 check(install.includes('"rune-opencode"'), "installer targets rune-opencode")
