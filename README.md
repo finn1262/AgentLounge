@@ -17,7 +17,7 @@ Inspired by the shape of [`@joe-broadhead/opencode-messaging`](https://www.npmjs
 | `agentmessage_send` | Send to an address (below), a channel, `#<project folder>`, or a raw session id. Broadcast addresses fan out. |
 | `agentmessage_ask` | Ask exactly one peer a question, wait briefly for the answer, and keep the `reply-to` link. Channels are not ask targets. |
 | `agentmessage_inbox` | Newest-first unread summaries (id, sender, time, 240-char preview). `all: true` includes read mail. |
-| `agentmessage_read` | Newest-first full messages, fenced as untrusted data, marked read. Pass ids or omit to read all unread. |
+| `agentmessage_read` | Newest-first full messages, fenced as untrusted data, marked read. Pass ids or omit to read the newest unread (up to `limit`). |
 | `agentmessage_reply` | Answer a message by id; a reply to a channel message stays in that channel. Keeps the `reply-to` link. |
 | `agentmessage_prune` | Trim old messages and participants, drop cursors for forgotten sessions, delete old empty channels, and report what changed. Supports `dryRun`. |
 
@@ -250,22 +250,22 @@ agentmessage_send { to: "role:explore", text: "Please map the callers of parse()
 
 | Option | Effect |
 |---|---|
-| `maxAgeDays` | Drop messages older than N days. |
-| `maxMessages` | After the age trim, keep only the newest N messages. |
-| `maxBytes` | After the age trim, keep only the newest messages that fit in N bytes. |
-| `maxParticipantAgeDays` | Forget participants last seen more than N days ago, remove them from channel members, delete their cursors, and delete empty channels older than the cutoff. |
-| `dryRun` | Report what would be removed without writing. |
+| `max_age_days` | Drop messages older than N days. |
+| `max_messages` | After the age trim, keep only the newest N messages. |
+| `max_bytes` | After the age trim, keep only the newest messages that fit in N bytes. |
+| `max_participant_age_days` | Forget participants last seen more than N days ago, remove them from channel members, delete their cursors, and delete empty channels older than the cutoff. |
+| `dry_run` | Report what would be removed without writing. |
 
 The result is `{ removedMessages, keptMessages, removedParticipants, prunedCursors, prunedChannels, bytesBefore, bytesAfter, dryRun }`. A real prune rewrites `messages.jsonl` atomically, resets the message cache/index, and never touches files outside the home.
 
 A safe starting policy is to preview monthly with a dry run, then apply the same bounds:
 
 ```text
-agentmessage_prune { maxAgeDays: 30, maxParticipantAgeDays: 30, dryRun: true }
-agentmessage_prune { maxAgeDays: 30, maxMessages: 50000, maxBytes: 52428800, maxParticipantAgeDays: 30 }
+agentmessage_prune { max_age_days: 30, max_participant_age_days: 30, dry_run: true }
+agentmessage_prune { max_age_days: 30, max_messages: 50000, max_bytes: 52428800, max_participant_age_days: 30 }
 ```
 
-Pruning is manual; the plugin does not delete mail on a background timer. Use `maxMessages` or `maxBytes` when age alone is not enough, and lower `maxParticipantAgeDays` if the participant list grows with old sessions.
+Pruning is manual by default. To run the same cleanup at startup, set `AGENTLOUNGE_RETENTION_DAYS` (legacy `AGENTMESSAGE_RETENTION_DAYS`); optional `AGENTLOUNGE_RETENTION_MAX_MESSAGES` and `AGENTLOUNGE_RETENTION_MAX_BYTES` add caps. The startup pass is fire-and-forget and never blocks setup. Use `max_messages` or `max_bytes` when age alone is not enough, and lower `max_participant_age_days` if the participant list grows with old sessions.
 
 ## Storage
 
@@ -300,7 +300,7 @@ Messages are plain text on disk. There is no encryption, authentication, or netw
 - Wake costs a model turn in the target session; asks share that budget.
 - The Rune panel is read-only and exists only while an OpenCode location with agentmessage is running.
 - Deleted or archived sessions stay in the participant list until `agentmessage_prune` removes them; topology views hide archived sessions.
-- Prune is manual, not automatic, and a dry run never writes.
+- Prune is manual by default; startup retention is opt-in via `AGENTLOUNGE_RETENTION_DAYS` and a dry run never writes.
 
 ## Development
 

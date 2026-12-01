@@ -115,10 +115,15 @@ Store API:
 - `wakeCounts(from, targets, sinceMs = 3_600_000): Promise<Map<string, number>>`
   — one pass over cached messages, counting direct wake messages and channel
   `wakeTo` entries. `wakesInLastHour` delegates to it.
-- `removeParticipant(sessionID): Promise<void>` — delete the participant,
+- `removeParticipant(sessionID): Promise<boolean>` - delete the participant,
   remove it from every channel's `members`, update `updatedAt`, delete its
-  cursor file, and delete channels left with zero members.
-- `prune(options): Promise<PruneResult>` — see Retention below.
+  cursor file, and delete channels left with zero members. Returns whether a
+  participant record existed.
+- `prune(options): Promise<PruneResult>` - see Retention below.
+- `touchParticipants(participants): Promise<void>` - one serialized batch
+  participant merge/write used by the hub's dirty-flush timer.
+- `dataStamp(): Promise<string>` - cheap combined `mtimeMs:size` key for
+  messages/participants/channels, used to key the hub snapshot cache.
 
 Channel visibility helpers:
 
@@ -126,7 +131,6 @@ Channel visibility helpers:
   a current member of that channel, or when it is the sender.
 - `unread(sessionID, directory)` uses the same rule but excludes messages the
   session sent itself, like directory broadcasts do.
-- `addressed(...)` may become async. Keep `markRead` and cursor behavior.
 - `wakesInLastHour(from, to)` also counts channel messages whose `wakeTo`
   contains `to`.
 
@@ -290,7 +294,11 @@ for the same set `agentmessage_channels` lists. Do not change existing sections.
 Calls `store.prune(options)` with `{ maxAgeDays?, maxMessages?, maxBytes?,
 maxParticipantAgeDays?, dryRun? }` and returns the `PruneResult` unchanged.
 Report the counts and byte sizes in a short human-readable note. A dry run must
-not write. This is a manual retention tool; there is no background deletion.
+not write. The tool is manual by default. When `AGENTLOUNGE_RETENTION_DAYS`
+(legacy `AGENTMESSAGE_RETENTION_DAYS`) is set, setup also runs a fire-and-forget
+startup prune with `maxParticipantAgeDays` equal to that value; optional
+`AGENTLOUNGE_RETENTION_MAX_MESSAGES` and `AGENTLOUNGE_RETENTION_MAX_BYTES` add
+caps. Startup retention must never block setup.
 
 ## RPC (`src/rpc.ts`)
 
