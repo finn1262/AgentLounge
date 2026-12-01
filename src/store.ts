@@ -450,13 +450,10 @@ export async function leaveChannel(id: string, sessionID: string): Promise<Chann
     if (!entry) return undefined
     const members = entry.members.filter((member) => member !== sessionID)
     if (members.length === entry.members.length) return cloneChannel(entry)
-    if (!members.length) {
-      delete all[entry.id]
-      await writeJson(CHANNELS, all)
-      return undefined
-    }
     entry.members = members
-    if (entry.createdBy === sessionID) entry.createdBy = members[0]
+    // Only the creator (or an explicit ownership transfer) may delete. Leaving
+    // the last seat keeps an empty channel for the creator or TTL prune.
+    if (entry.createdBy === sessionID && members.length) entry.createdBy = members[0]
     entry.updatedAt = Date.now()
     await writeJson(CHANNELS, all)
     return cloneChannel(entry)

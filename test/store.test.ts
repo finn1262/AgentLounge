@@ -188,7 +188,7 @@ describe("channel scope", () => {
     expect(legacy.members).toContain("legacy")
   })
 
-  it("transfers ownership on leave and deletes the last-member channel", async () => {
+  it("transfers ownership on leave and keeps the last-member channel for its owner", async () => {
     const { store, home } = await freshStore()
     const directory = join(home, "project")
     const channel = await store.createChannel({
@@ -202,8 +202,10 @@ describe("channel scope", () => {
     expect(after?.createdBy).toBe("b")
     expect((await store.channel(channel.id))?.createdBy).toBe("b")
     await store.leaveChannel(channel.id, "b")
-    expect(await store.leaveChannel(channel.id, "c")).toBeUndefined()
-    expect(await store.channel(channel.id)).toBeUndefined()
+    const empty = await store.leaveChannel(channel.id, "c")
+    expect(empty?.members).toEqual([])
+    expect(empty?.createdBy).toBe("c")
+    expect(await store.channel(channel.id)).toBeDefined()
   })
 
   it("removeParticipant prunes membership, cursor and empty channels", async () => {

@@ -43,7 +43,7 @@ agentmessage_channel {
 
 - `create` joins you automatically and resolves member addresses such as `parent`, `children`, `siblings`, `role:<agent>`, `title:<text>`, `#<folder>` or a session id. If you omit `name`, the channel takes your session title.
 - Channel names and ids resolve only inside your scope: channels you already belong to, plus channels created in your project directory. `join` accepts a channel in your project directory; a non-member cannot join another project's channel by guessing its name or id.
-- `join` and `leave` manage your membership. If the creator leaves while other members remain, `createdBy` transfers to the first remaining member. The last member leaving deletes the channel.
+- `join` and `leave` manage your membership. If the creator leaves while other members remain, `createdBy` transfers to the first remaining member. Leaving the last seat keeps an empty channel for the recorded creator; `delete` or TTL prune removes it.
 - `invite` adds resolved sessions; only a member can invite.
 - `update` renames the channel or sets a topic; only a member can update it.
 - `delete` is creator-only and checks the recorded creator, not the member list, so it does not require current membership. When a creator leaves while others remain, ownership transfers to the first remaining member, who is then the recorded creator for later deletion.

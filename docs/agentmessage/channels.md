@@ -97,11 +97,11 @@ Store API:
 - `joinChannel(id, sessionID, directory?): Promise<Channel>` — members are
   idempotent; a non-member may join only when the channel directory matches the
   supplied directory. Cap 20.
-- `leaveChannel(id, sessionID): Promise<Channel | undefined>` — removes the
+- `leaveChannel(id, sessionID): Promise<Channel | undefined>` - removes the
   member. If the creator leaves while others remain, transfer `createdBy` to
-  the first remaining member deterministically and persist it. If the last
-  member leaves, delete the channel and return `undefined`; otherwise return
-  the updated channel.
+  the first remaining member deterministically and persist it. Leaving the
+  last seat keeps an empty channel so only the recorded creator (or TTL prune)
+  can remove it; returns `undefined` only when the channel does not exist.
 - `addChannelMembers(id, sessionIDs): Promise<Channel>` — idempotent, cap 20.
 - `findChannel(nameOrID, selfID, directory): Promise<Channel | undefined>` —
   only consider channels where `members` includes `selfID` or the channel
@@ -238,8 +238,9 @@ Rules:
 - `join`: a session may join a channel it can resolve inside its directory
   scope; non-members cannot join a channel from another project directory.
 - `leave`: removes the caller. If the creator leaves while others remain,
-  ownership transfers to the first remaining member. Last member leaving
-  deletes the channel.
+  ownership transfers to the first remaining member. Leaving the last seat
+  keeps an empty channel for the recorded creator; `delete` or TTL prune
+  removes it.
 - `invite`: caller must be a member; adds resolved sessions.
 - `update`: caller must be a member; can rename and/or set a topic.
 - `delete`: only the recorded creator may delete, and delete does not require

@@ -105,7 +105,10 @@ async function main() {
   }
   check("the channel survives until the last member leaves", (await store.channel(channel.id)) !== undefined)
   await store.leaveChannel(channel.id, carol.sessionID)
-  check("last member leaving deletes the channel", (await store.channel(channel.id)) === undefined)
+  const empty = await store.channel(channel.id)
+  check("last member leaving keeps an empty channel for its creator", empty !== undefined && empty.members.length === 0)
+  check("the creator still owns the empty channel", empty?.createdBy === carol.sessionID)
+  await store.deleteChannel(channel.id)
 
   const deleted = await store.createChannel({ name: "Delete Me", directory: otherRepo, members: [alice.sessionID], createdBy: alice.sessionID })
   await store.deleteChannel(deleted.id)
