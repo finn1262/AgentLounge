@@ -1,17 +1,17 @@
 # AgentMessage channels + Rune lounge contract (0.4.0)
 
 This file is the implementation contract for multi-agent channels and the
-OpenCode (Rune) panel. Workers must follow it exactly; the dashboard, Rune panel,
-tools, and tests are built against the shapes below.
+OpenCode (Rune) panel. Workers must follow it exactly; the Rune panel, tools,
+and tests are built against the shapes below.
 
 ## Goals
 
 - A session can belong to any number of named **group channels** in addition to
   its project room.
 - A channel is a Discord-like room: several sessions share one transcript.
-- The dashboard and Rune panel show a Discord voice-channel style list: speaker
-  icon, channel name, active/total member badge, and the session titles of the
-  members nested under the channel.
+- The Rune panel shows a Discord voice-channel style list: speaker icon,
+  channel name, active/total member badge, and the session titles of the members
+  nested under the channel.
 - Rune gets a native panel over a plugin RPC. It is read-only; sending stays in
   the agent tools.
 - Existing directory broadcasts (`#<folder>`) and session-to-session messages
@@ -205,15 +205,12 @@ Create an `Rpc.define` named `agentmessage.lounge` with one method:
 snapshot: { input: {}, output: HubSnapshot } // JSON-clean snapshot from hub.snapshot()
 ```
 
-Register it with `ctx.rpc.register(...)` on every setup, even when
-`AGENTMESSAGE_UI=0`; wrap registration in try/catch so a missing RPC service
-cannot break messaging. Return/clean the snapshot with
-`JSON.parse(JSON.stringify(...))` so no `undefined` reaches the wire. Dispose the
-registration in the plugin teardown.
+Register it with `ctx.rpc.register(...)` on every setup; wrap registration in
+try/catch so a missing RPC service cannot break messaging. Return/clean the
+snapshot with `JSON.parse(JSON.stringify(...))` so no `undefined` reaches the
+wire. Dispose the registration in the plugin teardown.
 
-The hub is now always needed: create it in setup regardless of the dashboard
-flag. Start the HTTP dashboard only when `AGENTMESSAGE_UI !== "0"`, and keep the
-`agentmessage_ui` tool erroring when no dashboard is running.
+The hub is always needed: create it in setup.
 
 ## Hub snapshot (`src/hub.ts`)
 
@@ -243,33 +240,6 @@ channels: {
   `{ kind: "channel", channelID, channelName }`; session and directory shapes
   stay unchanged.
 - Keep optional fields conditional (no `undefined` values).
-
-## Web dashboard (`src/ui/*`)
-
-Redesign the left sidebar as a Discord-style voice-channel list:
-
-- Heading `Voice channels`.
-- One row per channel: speaker icon (text is fine), channel name, and an
-  `active / total` badge (for example `01 / 03`). Selected row is highlighted.
-- Under each channel, render its members as small rows: status dot, **session
-  title** (fall back to agent name, then short session id), and agent name.
-  Members are visible without expanding a second panel. Show at most eight
-  members, then a `+ N more` row; the right rail shows the full selected-channel
-  membership.
-- Keep the transcript and member rail, but filter/group by channels. A group
-  channel transcript shows messages whose `to.kind === "channel"` and matching
-  `channelID`. A room channel also shows directory broadcasts and legacy
-  messages between its members.
-- The center header shows the selected channel name, its directory/topic, and
-  member/message counts. The right rail shows the selected channel's members,
-  grouped by activity.
-- Default to the first channel; preserve the selection across snapshots.
-- Keep the existing safe DOM style (textContent only, no innerHTML with peer
-  data), keyboard focus, and live SSE behavior.
-- Update stats/labels: rooms become channels. Add a `statChannels` id if useful.
-
-`scripts/check-ui.mjs` must read the three UI files and assert the key channel
-markup/behavior strings, then exit 0.
 
 ## Rune panel (`rune/` + `scripts/install-rune.mjs`)
 
@@ -302,15 +272,14 @@ Native Luau panel following the AgentKaban Rune pattern:
 
 ## Docs
 
-Update `README.md` with the channel tools, `channel:<name>` addresses, the
-Discord-style dashboard, and the Rune panel install/enable steps. Do not edit
-this contract file. Keep the existing privacy/security posture prominent.
+Update `README.md` with the channel tools, `channel:<name>` addresses, and the
+Rune panel install/enable steps. Do not edit this contract file. Keep the
+existing privacy/security posture prominent.
 
 ## Acceptance
 
 - `npm run typecheck` passes.
 - `npm run test:channels` passes (a home-scoped smoke test for create, join,
   send-to-channel, member/non-member inbox visibility, and leaving).
-- `node scripts/check-ui.mjs` passes.
 - `node scripts/check-rune.mjs` passes.
 - Existing directory/session addressing keeps working.
