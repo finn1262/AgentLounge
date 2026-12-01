@@ -540,22 +540,35 @@ async function readParticipants(): Promise<Record<string, Participant>> {
   return out
 }
 
+function participantFields(participant: Participant): Record<string, unknown> {
+  const clean: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(participant)) {
+    if (key === "lastSeen" || value === undefined) continue
+    clean[key] = value
+  }
+  return clean
+}
+
+function participantChanged(
+  existing: Participant | undefined,
+  clean: Record<string, unknown>,
+): boolean {
+  return (
+    !existing ||
+    Object.entries(clean).some(
+      ([key, value]) => (existing as unknown as Record<string, unknown>)[key] !== value,
+    )
+  )
+}
+
 export async function touchParticipant(participant: Participant): Promise<void> {
   await ensureHome()
   return serializeFile(PARTICIPANTS, async () => {
     const all = await readParticipants()
     const existing = all[participant.sessionID]
     const now = Date.now()
-    const clean: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(participant)) {
-      if (key === "lastSeen" || value === undefined) continue
-      clean[key] = value
-    }
-    const changed =
-      !existing ||
-      Object.entries(clean).some(
-        ([key, value]) => (existing as unknown as Record<string, unknown>)[key] !== value,
-      )
+    const clean = participantFields(participant)
+    const changed = participantChanged(existing, clean)
     // Presence traffic inside the window is free; only stale records or real
     // profile changes touch the file.
     if (existing && !changed && now - existing.lastSeen < PARTICIPANT_CACHE_WINDOW_MS) {
@@ -565,6 +578,51 @@ export async function touchParticipant(participant: Participant): Promise<void> 
     all[participant.sessionID] = merged
     await writeJson(PARTICIPANTS, all)
   })
+}
+
+/**
+ * Batch form of touchParticipant: one read-modify-write for a burst of sessions.
+ * Duplicate ids keep the last supplied profile; fresh unchanged records are skipped.
+ */
+export async function touchParticipants(participants: readonly Participant[]): Promise<void> {
+  if (!participants.length) return
+  await ensureHome()
+  return serializeFile(PARTICIPANTS, async () => {
+    const all = await readParticipants()
+    const now = Date.now()
+    let dirty = false
+    for (const participant of participants) {
+      const id = String(participant?.sessionID ?? "")
+      if (!id) continue
+      const existing = all[id]
+      const clean = participantFields(participant)
+      const changed = participantChanged(existing, clean)
+      if (existing && !changed && now - existing.lastSeen < PARTICIPANT_CACHE_WINDOW_MS) {
+        continue
+      }
+      all[id] = { ...(existing ?? {}), ...clean, lastSeen: now } as unknown as Participant
+      dirty = true
+    }
+    if (dirty) await writeJson(PARTICIPANTS, all)
+  })
+}
+
+/**
+ * Cheap change key for the three data files the hub reads. Missing files are
+ * part of the key, so creating a file also invalidates a cached snapshot.
+ */
+export async function dataStamp(): Promise<string> {
+  const parts = await Promise.all(
+    [MESSAGES, PARTICIPANTS, CHANNELS].map(async (file) => {
+      try {
+        const info = await stat(file)
+        return info.mtimeMs + ":" + info.size
+      } catch {
+        return "missing"
+      }
+    }),
+  )
+  return parts.join("|")
 }
 
 export async function participants(): Promise<Participant[]> {
