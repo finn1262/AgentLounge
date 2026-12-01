@@ -5,6 +5,22 @@ import { listSessions, statusOf, type SessionInfo } from "./peers"
 
 export type Activity = "speaking" | "thinking" | "working" | "waiting" | "idle" | "offline"
 
+export type MovementKind = "joined" | "left" | "moved" | "state" | "tool"
+
+export interface HubMovement {
+  id: string
+  ts: number
+  sessionID: string
+  kind: MovementKind
+  title?: string
+  agent?: string
+  directory?: string
+  from?: string
+  to?: string
+  tool?: string
+  detail?: string
+}
+
 export type HubMessageTo =
   | { kind: "session"; sessionID: string }
   | { kind: "directory"; directory: string }
@@ -29,6 +45,8 @@ export interface HubSnapshot {
   ts: number
   rooms: { id: string; name: string; directory: string; memberIDs: string[] }[]
   channels: HubChannel[]
+  // Present on every live hub snapshot; the startup fallback in index.ts may omit it.
+  movements?: HubMovement[]
   sessions: {
     id: string
     parentID?: string
@@ -55,7 +73,7 @@ export interface HubSnapshot {
 }
 
 export interface Hub {
-  snapshot(): Promise<HubSnapshot>
+  snapshot(): Promise<HubSnapshot & { movements: HubMovement[] }>
   stop(): Promise<void>
 }
 
@@ -86,12 +104,15 @@ const REFRESH_MS = 15_000
 const SPEAKING_MS = 1_500
 const THINKING_MS = 4_000
 const NEW_SESSION_GRACE_MS = 30_000
+const MOVEMENT_LIMIT = 100
 
 export async function createHub(ctx: Plugin.Context): Promise<Hub> {
   const sessions = new Map<string, Tracked>()
   const activities = new Map<string, ActivityRecord>()
   const statuses = new Map<string, SessionStatus>()
   const tools = new Map<string, string>()
+  const movements: HubMovement[] = []
+  let movementSeq = 0
   let writes: Promise<void> = Promise.resolve()
 
   function apply(id: string, patch: Patch): Tracked {
@@ -137,7 +158,52 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
     return writes
   }
 
+  function movementFields(id: string): Pick<HubMovement, "title" | "agent" | "directory"> {
+    const tracked = sessions.get(id)
+    const fields: Pick<HubMovement, "title" | "agent" | "directory"> = {}
+    if (tracked?.title) fields.title = tracked.title
+    if (tracked?.agent) fields.agent = tracked.agent
+    if (tracked?.directory) fields.directory = tracked.directory
+    return fields
+  }
+
+  // Telemetry is best-effort: a malformed field or a full buffer must never break event handling.
+  function record(
+    kind: MovementKind,
+    sessionID: string,
+    fields: Partial<
+      Pick<HubMovement, "title" | "agent" | "directory" | "from" | "to" | "tool" | "detail">
+    > = {},
+  ) {
+    try {
+      movementSeq += 1
+      const movement: HubMovement = {
+        id: "m_" + movementSeq,
+        ts: Date.now(),
+        sessionID,
+        kind,
+      }
+      if (fields.title) movement.title = fields.title
+      if (fields.agent) movement.agent = fields.agent
+      if (fields.directory) movement.directory = fields.directory
+      if (fields.from) movement.from = fields.from
+      if (fields.to) movement.to = fields.to
+      if (fields.tool) movement.tool = fields.tool
+      if (fields.detail) movement.detail = fields.detail
+      movements.push(movement)
+      if (movements.length > MOVEMENT_LIMIT) {
+        movements.splice(0, movements.length - MOVEMENT_LIMIT)
+      }
+    } catch {
+      // Movement telemetry must never take down the hub.
+    }
+  }
+
   function mark(id: string, state: Activity) {
+    const previous = activities.get(id)
+    if (previous && previous.state !== state) {
+      record("state", id, { ...movementFields(id), from: previous.state, to: state })
+    }
     activities.set(id, { state, at: Date.now() })
   }
 
@@ -229,6 +295,7 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
         })
         statuses.set(id, "idle")
         mark(id, "idle")
+        record("joined", id, { ...movementFields(id), to: "idle" })
         void remember(tracked)
         break
       }
@@ -240,16 +307,29 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
         break
       }
       case "session.moved": {
+        const previousDirectory = sessions.get(id)?.directory
+        const nextDirectory = typeof directory === "string" && directory ? directory : undefined
         const tracked = apply(id, {
           projectID: data.projectID ? String(data.projectID) : undefined,
-          directory: typeof directory === "string" && directory ? directory : undefined,
+          directory: nextDirectory,
         })
+        if (nextDirectory && tracked.directory !== previousDirectory) {
+          record("moved", id, {
+            ...movementFields(id),
+            detail: (previousDirectory ?? "unknown") + " -> " + tracked.directory,
+          })
+        }
         void remember(tracked)
         break
       }
       case "session.archived":
       case "session.deleted": {
         const tracked = sessions.get(id)
+        const last: Activity = activities.get(id)?.state ?? statuses.get(id) ?? "idle"
+        record("left", id, {
+          ...(tracked ? movementFields(id) : {}),
+          from: last,
+        })
         forget(id)
         if (tracked) void remember(tracked)
         break
@@ -288,7 +368,17 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       case "session.tool.input.started": {
         statuses.set(id, "working")
         mark(id, "working")
-        if (typeof data.name === "string" && data.name) tools.set(id, data.name)
+        if (typeof data.name === "string" && data.name) {
+          const previousTool = tools.get(id)
+          tools.set(id, data.name)
+          if (previousTool !== data.name) {
+            record("tool", id, {
+              ...movementFields(id),
+              tool: data.name,
+              detail: "tool " + data.name,
+            })
+          }
+        }
         break
       }
       case "session.tool.called":
@@ -325,7 +415,7 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
     }
   }
 
-  async function snapshot(): Promise<HubSnapshot> {
+  async function snapshot(): Promise<HubSnapshot & { movements: HubMovement[] }> {
     const [messages, participants, groupChannels] = await Promise.all([
       store.messages().catch(() => [] as store.Message[]),
       store.participants().catch(() => [] as store.Participant[]),
@@ -466,7 +556,40 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       asks.push(ask)
     }
 
-    return { ts: Date.now(), rooms, channels, sessions: rows, messages: mapped, asks }
+    const movementRows: HubMovement[] = movements
+      .slice(-MOVEMENT_LIMIT)
+      .map((movement) => {
+        const tracked = sessions.get(movement.sessionID)
+        const participant = seen.get(movement.sessionID)
+        const title = tracked?.title ?? participant?.title ?? movement.title
+        const agent = tracked?.agent ?? participant?.agent ?? movement.agent
+        const directory = tracked?.directory ?? participant?.directory ?? movement.directory
+        const row: HubMovement = {
+          id: movement.id,
+          ts: movement.ts,
+          sessionID: movement.sessionID,
+          kind: movement.kind,
+        }
+        if (title) row.title = title
+        if (agent) row.agent = agent
+        if (directory) row.directory = directory
+        if (movement.from) row.from = movement.from
+        if (movement.to) row.to = movement.to
+        if (movement.tool) row.tool = movement.tool
+        if (movement.detail) row.detail = movement.detail
+        return row
+      })
+      .reverse()
+
+    return {
+      ts: Date.now(),
+      rooms,
+      channels,
+      movements: movementRows,
+      sessions: rows,
+      messages: mapped,
+      asks,
+    }
   }
 
   await seed()
@@ -503,6 +626,7 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       activities.clear()
       statuses.clear()
       tools.clear()
+      movements.length = 0
     },
   }
 }

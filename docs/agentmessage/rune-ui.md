@@ -49,76 +49,90 @@ reads it over RPC and does not start a server of its own.
 
 ## Use
 
-Version 0.5.0 redesigns the panel into a responsive, Discord/Slack-style
-lounge. It is still one read-only view over the same snapshot.
+Version 0.5.0 adds a live movement feed, an agent tree and a direct-message
+view to the responsive lounge. It is still one read-only view over the same
+snapshot.
 
 ### Header
 
-The header shows a compact brand mark, **Agent Lounge**, a
-live/reconnecting/offline status dot, the number of active agents, a relative
-last-updated label, a channel search input and a refresh action. The titlebar
-item reads **Lounge** plus `N active` when any session is speaking, thinking,
-working or waiting.
+The header shows **Agent Lounge**, a `read-only` badge, the number of active
+agents and the total number of agents, an `N moving` count and a **Refresh**
+action. The line below shows the channel count, the movement count and
+`refreshes every 3s while open`. The titlebar item reads **Lounge** plus
+`N active` when any session is speaking, thinking, working or waiting.
 
-### Sidebar
+### Live Movement feed
 
-Channels are grouped into **Talking now**, **Channels** and **Project rooms**.
-Each row is a rich card with an icon, name, topic excerpt, active/total member
-count, last-message time and preview, and an overlapping stack of up to three
-active member initials plus `+N`. The selected channel has a clear accent.
-Search filters by channel name, topic and member title, with intentional
-empty-search and no-channel states.
+The sidebar starts with **Live movement**, newest first, showing up to five
+recent events: joins and leaves, activity state changes (speaking, thinking,
+working, waiting, idle), tool starts and directory moves. Each row has a
+colored dot, the agent title, a short action such as `working → idle` or
+`tool read`, and the local time. Click a row to open that agent's direct
+transcript.
 
-Only agents in a live turn are connected to a channel: speaking, thinking,
-working or waiting. Idle and offline sessions drop out of the visible channel
-automatically, so the nested list and counts always describe what is happening
-now. The first eight talking agents are shown, followed by `+ N more`; channels
-with no activity say `No one is talking`.
+### Agent tree
 
-### Transcript
+**Agent tree** nests every session the hub knows by `parentID`, indented by
+depth. Up to 40 rows are rendered and depth is capped at 6. Each row has an
+activity dot, the session title, the agent name and, while the agent is
+working, a badge with its current tool. Active agents sort before idle ones.
+Click a row to open that agent's direct transcript. A visited-set guard
+prevents a malformed parent cycle from hanging the panel.
 
-Click a channel to select it. The transcript has a sticky channel header with
-the icon, name, kind badge, topic and member/active counts, followed by the
-recent messages in their own scroll area.
+### Voice channels
 
-The chat is a flat, Discord-style history:
+Below the tree, **Voice channels** lists group channels and project rooms.
+Each row has a speaker icon, the channel name, a live `N talking` count (or
+`quiet`) and a `room` badge for a project room. The first eight talking
+members are nested under the channel with their activity dot, title and agent;
+`+ N more` follows when there are more. Only agents in a live turn (speaking,
+thinking, working or waiting) appear; idle and offline sessions keep their
+history but drop out of the visible list. Channels with no activity say
+`No one is talking`.
 
-- date separators (**Today**, **Yesterday**, or a date);
-- consecutive messages from the same sender within five minutes are grouped
-  without repeating the header;
-- colored initials avatar, sender, agent and time;
-- small `ask`/`answer` badges and a reply reference with a short quoted snippet
-  when the original is in the snapshot;
-- selectable, wrapped message text;
-- a **Jump to latest** action and a read-only footer with the message count.
+### Direct view
 
-Group channels show only messages addressed to that channel. Project rooms
-show directory broadcasts and direct messages between the room's members. The
-transcript uses the channel's full membership, so history from agents that have
-since gone quiet or offline is still visible.
+Click an agent in the movement feed or agent tree to switch the right pane to
+**Direct · <title>**. The header shows the agent name, directory, status,
+activity, current tool and last-seen time, with **Back to channel** to return.
+The transcript lists direct messages between this session and that agent in
+both directions, oldest first and capped to the latest 100. The empty state
+says `No direct messages with this agent yet`.
+
+### Channel transcript
+
+Click a channel to select it. The transcript has a header with the name, kind
+badge, topic and talking/message counts, followed by the recent messages in
+their own scroll area. Each message shows the sender, agent, time, `ask` /
+`answer` badges and a `reply` badge when linked to another message; direct
+messages also show the recipient. Message text is wrapped and selectable.
+Project rooms include directory broadcasts and direct messages between room
+members; group channels show only messages addressed to that channel.
 
 ### Responsive layout
 
-At the default 900px panel width the sidebar and transcript sit side by side.
-At narrow widths (about 620px and below) the panel shows one pane at a time:
-the channel list first, then the transcript with a back button. The layout uses
-Rune's `props.width`/`placement` and layout primitives rather than fixed
+At 720px and wider the sidebar and right pane sit side by side. Below that the
+panel stacks them into one scrolling column: the movement feed, agent tree and
+channels first, then the selected channel transcript or direct view. The layout
+uses Rune's `props.width`/`placement` and layout primitives rather than fixed
 guesses, so it stays usable when the panel is docked or resized.
 
 ### States and updates
 
-Loading skeletons, an actionable error card with retry, no channel selected, no
-messages yet and no one talking are rendered as intentional states, not debug
-placeholders. The panel refreshes every **3 seconds** while visible and when the
-routed session changes; the poll rate is not increased. Stale data stays visible
-while a retry runs.
+A loading state, an actionable error card with retry, and intentional empty
+states for no movement, no agents, no channel selected, no messages, no direct
+messages and no one talking are rendered as real states, not debug
+placeholders. The panel refreshes every **3 seconds** while visible, every
+**12 seconds** in the background for the titlebar count, and when the routed
+session changes. Stale data stays visible while a retry runs.
 
 ## Compatibility
 
 - Built for OpenCode (Rune) plugin contract `1.15` and the native
   `plugin.defineWindow` panel API.
-- The RPC contract is unchanged from 0.4.0: one method,
-  `agentmessage.lounge/snapshot`. The 0.5.0 redesign only changes the view.
+- The 0.5.0 RPC contract keeps one method,
+  `agentmessage.lounge/snapshot`; the snapshot now also carries movements,
+  activity and current tool state for the new views.
 - The Rune plugin id (`agentmessage`), panel id (`main`), install folder
   (`plugins/agentmessage`) and `/lounge` command stay stable, so an existing
   Rune install upgrades in place.
@@ -146,8 +160,6 @@ that:
   Check the OpenCode plugin list and restart the session.
 - **No channels** — create or join one with `agentmessage_channel`; the panel
   only lists what the hub snapshot reports.
-- **Search hides everything** — clear the search box; it filters channel names,
-  topics and member titles.
 - **Old panel after an update** — rerun `node scripts/install-rune.mjs`, then
   restart Rune.
 - **RPC shape errors** — `rune/api.luau` sends the raw input first and retries
@@ -155,8 +167,9 @@ that:
   plugin works with either Rune RPC shape.
 - **Changes do not appear** — the panel polls while visible; press **Refresh**
   or reopen it from `/lounge`.
-- **Narrow window shows one pane** — use the back button in the transcript
-  header to return to the channel list.
+- **Narrow window stacks the view** — the movement feed, agent tree and
+  channels come first, then the selected transcript or direct view. Use
+  **Back to channel** to leave a direct view.
 
 ## Uninstall
 
@@ -172,20 +185,22 @@ already trusted the plugin, disable or remove **Agent Lounge** in
 
 ```text
 rune/
-  plugin.toml   Rune manifest (id agentmessage, name Agent Lounge, contract 1.15)
+  plugin.toml   Rune manifest (id agentmessage, name Agent Lounge, version 0.5.0, contract 1.15)
   api.luau      agentmessage.lounge RPC wrapper with envelope fallback
-  init.luau     state, 3s polling, titlebar, /lounge command, panel registration
-  view.luau     redesigned responsive lounge: header, sidebar and transcript
+  init.luau     state, 3s polling, titlebar, /lounge command, movement/tree/direct helpers, panel registration
+  view.luau     live movement feed, agent tree, voice channels, channel transcript and direct view
 scripts/
   install-rune.mjs
   check-rune.mjs
 docs/agentmessage/rune-ui.md
+docs/agentmessage/topology.md
 ```
 
-`node scripts/check-rune.mjs` asserts the manifest, the RPC id and fallback,
-the required files, `/lounge`, the redesigned header/sidebar/transcript
-features, responsive one-pane behavior, the read-only contract, nested member
-titles and a substantial view, then exits 0.
+`node scripts/check-rune.mjs` asserts the manifest version, the RPC id and
+fallback, the required files, `/lounge`, the voice-channel labels, active-only
+presence, the Live movement feed, the agent tree with depth and a cycle guard,
+the Direct transcript in both directions, responsive split/stacked layout, the
+read-only contract and a substantial view, then exits 0.
 
 For development, load the folder directly with Rune's `--plugin-dir` flag if
 your build supports it, for example `--plugin-dir "<repo>/rune"`.

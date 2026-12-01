@@ -23,6 +23,7 @@ return plugin.defineWindow(function(ctx)
         sessionID = nil :: string?,
         snapshot = nil :: any,
         channelID = nil :: string?,
+        agentID = nil :: string?,
     }
     local titlebar: any = nil
     local ticks = 0
@@ -166,6 +167,161 @@ return plugin.defineWindow(function(ctx)
         return count
     end
 
+    local function sessionByID(id: any): any?
+        if type(id) ~= "string" or id == "" then return nil end
+        for _, session in ipairs(knownSessions()) do
+            if tostring(session.id or "") == id then return session end
+        end
+        return nil
+    end
+
+    -- Newest-first movement feed from the hub, defensively capped for the panel.
+    local function movements(): { any }
+        local snapshot = state.snapshot
+        if type(snapshot) ~= "table" or type(snapshot.movements) ~= "table" then return {} end
+        local out = {}
+        for _, movement in ipairs(snapshot.movements) do
+            if type(movement) == "table" then
+                table.insert(out, movement)
+                if #out >= 30 then break end
+            end
+        end
+        return out
+    end
+
+    local function sessionSortKey(session: any): string
+        if type(session) ~= "table" then return "" end
+        if type(session.title) == "string" and session.title ~= "" then
+            return string.lower(session.title)
+        end
+        if type(session.agent) == "string" and session.agent ~= "" then
+            return string.lower(session.agent)
+        end
+        return string.lower(tostring(session.id or ""))
+    end
+
+    -- Depth-first parent/child tree with a visited guard so a parent cycle can
+    -- never hang the render. Agents at depth 6 are leaves; at most 60 rows.
+    local function agentTree(): { any }
+        local list = knownSessions()
+        local byID: { [string]: any } = {}
+        local order: { string } = {}
+        for _, session in ipairs(list) do
+            local id = tostring(session.id or "")
+            if id ~= "" and byID[id] == nil then
+                byID[id] = session
+                table.insert(order, id)
+            end
+        end
+
+        local children: { [string]: { any } } = {}
+        local roots: { any } = {}
+        for _, id in ipairs(order) do
+            local session = byID[id]
+            local parentID = tostring(session.parentID or "")
+            if parentID ~= "" and parentID ~= id and byID[parentID] ~= nil then
+                local bucket = children[parentID]
+                if bucket == nil then
+                    bucket = {}
+                    children[parentID] = bucket
+                end
+                table.insert(bucket, session)
+            else
+                table.insert(roots, session)
+            end
+        end
+
+        local function sortSiblings(rows: { any })
+            table.sort(rows, function(a: any, b: any): boolean
+                local aActive = if isTalking(a) then 0 else 1
+                local bActive = if isTalking(b) then 0 else 1
+                if aActive ~= bActive then return aActive < bActive end
+                local aKey = sessionSortKey(a)
+                local bKey = sessionSortKey(b)
+                if aKey ~= bKey then return aKey < bKey end
+                return tostring(a.id or "") < tostring(b.id or "")
+            end)
+        end
+        sortSiblings(roots)
+        for _, bucket in pairs(children) do
+            sortSiblings(bucket)
+        end
+
+        local out: { any } = {}
+        local visited: { [string]: boolean } = {}
+        local function walk(session: any, depth: number)
+            if #out >= 60 then return end
+            local id = tostring(session.id or "")
+            if id == "" or visited[id] then return end
+            -- Mark capped rows as seen so the cycle fallback does not surface
+            -- a deep child as a fresh root.
+            visited[id] = true
+            if depth > 6 then return end
+            local bucket = children[id]
+            table.insert(out, {
+                session = session,
+                depth = depth,
+                hasChildren = bucket ~= nil and #bucket > 0,
+            })
+            if bucket ~= nil and depth < 6 then
+                for _, child in ipairs(bucket) do
+                    if #out >= 60 then break end
+                    walk(child, depth + 1)
+                end
+            end
+        end
+
+        for _, root in ipairs(roots) do
+            if #out >= 60 then break end
+            walk(root, 0)
+        end
+        -- A parent cycle that never reaches a root still gets surfaced once.
+        for _, id in ipairs(order) do
+            if #out >= 60 then break end
+            if not visited[id] then
+                walk(byID[id], 0)
+            end
+        end
+        return out
+    end
+
+    local function selectedAgent(): any?
+        if state.agentID == nil then return nil end
+        return sessionByID(state.agentID)
+    end
+
+    -- Direct session-to-session messages between this session and the selected
+    -- agent, in both directions, oldest first and capped at 100.
+    local function directMessages(id: string): { any }
+        local out = {}
+        local snapshot = state.snapshot
+        if type(snapshot) ~= "table" or type(snapshot.messages) ~= "table" then return out end
+        local target = tostring(id or "")
+        if target == "" then return out end
+        local selfID = tostring(state.sessionID or "")
+        for _, message in ipairs(snapshot.messages) do
+            if type(message) == "table" and type(message.from) == "table" and type(message.to) == "table" then
+                local fromID = tostring(message.from.sessionID or "")
+                local toID = if message.to.kind == "session" then tostring(message.to.sessionID or "") else ""
+                local related = (fromID == target and toID == selfID) or (toID == target and fromID == selfID)
+                -- Without a routed session, show every direct message that involves the target.
+                if selfID == "" and (fromID == target or toID == target) then related = true end
+                if related then table.insert(out, message) end
+            end
+        end
+        table.sort(out, function(a: any, b: any): boolean
+            return (tonumber(a.ts) or 0) < (tonumber(b.ts) or 0)
+        end)
+        if #out > 100 then
+            local recent = {}
+            for index = #out - 99, #out do
+                table.insert(recent, out[index])
+            end
+            return recent
+        end
+        return out
+    end
+
     local function channelMessages(channel: any): { any }
         local out = {}
         local snapshot = state.snapshot
@@ -273,6 +429,10 @@ return plugin.defineWindow(function(ctx)
                 state.loaded = true
                 state.error = nil
                 state.channelID = chooseChannel(channels(), state.channelID)
+                -- The selected agent may have left the snapshot; fall back to the channel view.
+                if state.agentID ~= nil and sessionByID(state.agentID) == nil then
+                    state.agentID = nil
+                end
             else
                 state.error = if ok then "The lounge RPC returned no snapshot." else tostring(out)
             end
@@ -309,11 +469,24 @@ return plugin.defineWindow(function(ctx)
         channelID = function() return state.channelID end,
         selectedChannel = selectedChannel,
         selectedChannelID = selectedChannelID,
+        movements = movements,
+        agentTree = agentTree,
+        sessionByID = sessionByID,
+        selectedAgent = selectedAgent,
+        selectAgent = function(id: string)
+            state.agentID = id
+            changed:Fire()
+        end,
+        directMessages = directMessages,
+        agentCount = function() return #knownSessions() end,
+        activeAgents = globalActive,
         refresh = function() refresh(false) end,
         selectChannel = function(id: string)
-            if state.channelID == id then return end
+            local channelChanged = state.channelID ~= id
+            local hadAgent = state.agentID ~= nil
             state.channelID = id
-            changed:Fire()
+            state.agentID = nil
+            if channelChanged or hadAgent then changed:Fire() end
         end,
     }
 
@@ -352,7 +525,7 @@ return plugin.defineWindow(function(ctx)
     ctx:AddPanel({
         id = "main",
         title = "Agent Lounge",
-        description = "Voice channels, members and recent channel messages",
+        description = "Voice channels, live movement, the agent tree and direct messages",
         icon = "status",
         width = 900,
         launcher = true,
