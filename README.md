@@ -295,10 +295,6 @@ Messages are plain text on disk. There is no encryption, authentication, or netw
 - The dashboard and Rune panel are read-only and exist only while an OpenCode location with agentmessage is running.
 - Deleted or archived sessions remain in the participant list until the store is cleaned by hand; topology views hide archived sessions.
 
-## Automation
-
-Owner pull requests are reviewed by an OpenCode agent, documented, checked, approved, and squash-merged automatically. Code merges create a patch release; add `release:minor` or `release:major` for a larger bump. Add `skip-auto-merge` to keep a pull request manual, or `skip-release` to merge without releasing. See [Repository automation](docs/automation.md) for the guardrails and manual controls.
-
 ## Development
 
 ```sh
