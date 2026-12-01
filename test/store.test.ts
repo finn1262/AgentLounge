@@ -370,6 +370,26 @@ describe("message cache and indexes", () => {
     expect(tail.map((entry) => entry.id)).toEqual(["m1"])
   })
 
+  it("finds an unanswered ask through the recipient index", async () => {
+    const { store } = await freshStore()
+    await store.append(
+      message("ask-1", {
+        kind: "ask",
+        from: participant("peer", "/peer"),
+        to: { kind: "session", sessionID: "me" },
+      }),
+    )
+    expect((await store.unansweredAsk("peer", "me"))?.id).toBe("ask-1")
+    await store.append(
+      message("answer-1", {
+        replyTo: "ask-1",
+        from: participant("me", "/me"),
+        to: { kind: "session", sessionID: "peer" },
+      }),
+    )
+    expect(await store.unansweredAsk("peer", "me")).toBeUndefined()
+  })
+
   it("finds replies through the received index", async () => {
     const { store } = await freshStore()
     await store.append(

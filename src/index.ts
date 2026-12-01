@@ -763,17 +763,7 @@ export default Plugin.define({
           if (target.info.id === self.sessionID) {
             throw new Error("agentmessage_ask needs a peer, not yourself.")
           }
-          const all = await store.messages()
-          const unanswered = all.find(
-            (entry) =>
-              entry.kind === "ask" &&
-              entry.from.sessionID === target.info.id &&
-              entry.to.kind === "session" &&
-              entry.to.sessionID === self.sessionID &&
-              !all.some(
-                (reply) => reply.replyTo === entry.id && reply.from.sessionID === self.sessionID,
-              ),
-          )
+          const unanswered = await store.unansweredAsk(target.info.id, self.sessionID)
           if (unanswered) {
             throw new Error(
               'The peer already has an unanswered ask to you ("' +

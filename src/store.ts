@@ -675,6 +675,7 @@ interface MessageIndex {
   byDirectory: Map<string, Message[]>
   byChannel: Map<string, Message[]>
   byReply: Map<string, Message[]>
+  bySender: Map<string, Message[]>
 }
 
 interface MessageCacheState extends MessageIndex {
@@ -690,6 +691,7 @@ function newMessageIndex(): MessageIndex {
     byDirectory: new Map(),
     byChannel: new Map(),
     byReply: new Map(),
+    bySender: new Map(),
   }
 }
 
@@ -716,6 +718,9 @@ function pushIndex(index: Map<string, Message[]>, key: string, message: Message)
 }
 
 function indexMessage(message: Message) {
+  if (typeof message.from?.sessionID === "string") {
+    pushIndex(messageCache.bySender, message.from.sessionID, message)
+  }
   const to = message.to
   if (to && to.kind === "session" && typeof to.sessionID === "string") {
     pushIndex(messageCache.bySession, to.sessionID, message)
@@ -945,11 +950,40 @@ export function sameDirectory(left: string, right: string): boolean {
   return normalize(left) === normalize(right)
 }
 
+/**
+ * Messages that could be addressed to this session, gathered from the recipient
+ * indexes instead of scanning the whole cached log. The final addressed() filter
+ * still decides; this only narrows the candidate set.
+ */
+async function candidateMessages(
+  sessionID: string,
+  directory: string,
+  channelIDs: ReadonlySet<string>,
+): Promise<Message[]> {
+  return serializeFile(MESSAGES, async () => {
+    await syncMessagesUnlocked()
+    const seen = new Map<string, Message>()
+    const add = (list: readonly Message[] | undefined) => {
+      for (const message of list ?? []) seen.set(message.id, message)
+    }
+    add(messageCache.bySession.get(sessionID))
+    add(messageCache.byDirectory.get(normalizePath(directory)))
+    for (const channelID of channelIDs) add(messageCache.byChannel.get(channelID))
+    // A sender keeps seeing its own channel messages even after leaving, matching addressed().
+    for (const message of messageCache.bySender.get(sessionID) ?? []) {
+      if (message.to.kind === "channel") seen.set(message.id, message)
+    }
+    return [...seen.values()].sort(
+      (a, b) => a.ts - b.ts || String(a.id).localeCompare(String(b.id)),
+    )
+  })
+}
+
 export async function unread(sessionID: string, directory: string): Promise<Message[]> {
-  const [seen, all, channelIDs] = await Promise.all([
+  const channelIDs = await channelIDsFor(sessionID)
+  const [seen, all] = await Promise.all([
     cursor(sessionID),
-    messages(),
-    channelIDsFor(sessionID),
+    candidateMessages(sessionID, directory, channelIDs),
   ])
   const ids = new Set(seen.ids)
   return all.filter(
@@ -967,12 +1001,34 @@ export async function unreadCount(sessionID: string, directory: string): Promise
 }
 
 export async function received(sessionID: string, directory: string): Promise<Message[]> {
-  const [all, channelIDs] = await Promise.all([messages(), channelIDsFor(sessionID)])
+  const channelIDs = await channelIDsFor(sessionID)
+  const all = await candidateMessages(sessionID, directory, channelIDs)
   return all.filter(
     (message) =>
       addressed(message, sessionID, directory, channelIDs) &&
       !(message.to.kind === "directory" && message.from.sessionID === sessionID),
   )
+}
+
+/** An ask from fromSessionID to toSessionID that toSessionID has not answered yet. */
+export async function unansweredAsk(
+  fromSessionID: string,
+  toSessionID: string,
+): Promise<Message | undefined> {
+  const from = String(fromSessionID ?? "")
+  const to = String(toSessionID ?? "")
+  if (!from || !to) return undefined
+  return serializeFile(MESSAGES, async () => {
+    await syncMessagesUnlocked()
+    for (const message of messageCache.bySession.get(to) ?? []) {
+      if (message.kind !== "ask") continue
+      if (message.from?.sessionID !== from) continue
+      if (message.to?.kind !== "session" || message.to.sessionID !== to) continue
+      const replies = messageCache.byReply.get(message.id) ?? []
+      if (!replies.some((reply) => reply.from?.sessionID === to)) return message
+    }
+    return undefined
+  })
 }
 
 export async function readSet(sessionID: string): Promise<Set<string>> {
@@ -1031,29 +1087,32 @@ export async function wakeCounts(
   }
   const window = Number.isFinite(sinceMs) ? Math.max(0, sinceMs) : 3_600_000
   const cutoff = Date.now() - window
-  for (const message of await messages()) {
-    if (
-      message.wake !== true ||
-      message.from?.sessionID !== from ||
-      typeof message.ts !== "number" ||
-      !(message.ts > cutoff)
-    ) {
-      continue
-    }
-    if (message.to?.kind === "session") {
-      const id = message.to.sessionID
-      if (wanted.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1)
-    } else if (message.to?.kind === "channel" && Array.isArray(message.wakeTo)) {
-      const seen = new Set<string>()
-      for (const raw of message.wakeTo) {
-        const id = String(raw ?? "")
-        if (!wanted.has(id) || seen.has(id)) continue
-        seen.add(id)
-        counts.set(id, (counts.get(id) ?? 0) + 1)
+  return serializeFile(MESSAGES, async () => {
+    await syncMessagesUnlocked()
+    for (const message of messageCache.bySender.get(from) ?? []) {
+      if (
+        message.wake !== true ||
+        message.from?.sessionID !== from ||
+        typeof message.ts !== "number" ||
+        !(message.ts > cutoff)
+      ) {
+        continue
+      }
+      if (message.to?.kind === "session") {
+        const id = message.to.sessionID
+        if (wanted.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1)
+      } else if (message.to?.kind === "channel" && Array.isArray(message.wakeTo)) {
+        const seen = new Set<string>()
+        for (const raw of message.wakeTo) {
+          const id = String(raw ?? "")
+          if (!wanted.has(id) || seen.has(id)) continue
+          seen.add(id)
+          counts.set(id, (counts.get(id) ?? 0) + 1)
+        }
       }
     }
-  }
-  return counts
+    return counts
+  })
 }
 
 export async function wakesInLastHour(from: string, to: string): Promise<number> {
