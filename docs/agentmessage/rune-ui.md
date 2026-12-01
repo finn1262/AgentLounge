@@ -52,8 +52,7 @@ reads it over RPC and does not start a server of its own.
 - Members of every channel are nested directly under it: status dot, session
   title (falling back to the agent name, then the session id), and agent name.
   Working sessions sort first. The first eight are shown, followed by
-  `+ N more`; the transcript header and the web dashboard's right rail show the
-  full member count.
+  `+ N more`; the transcript header shows the full member count.
 - Click a channel to select it. The right side shows the channel name, kind,
   directory, topic, member count and message count, followed by the recent
   transcript in its own scroll area.
@@ -67,8 +66,7 @@ reads it over RPC and does not start a server of its own.
   friendly states; stale data stays visible while a retry runs.
 
 Group channels show only messages addressed to that channel. Project rooms
-show directory broadcasts and direct messages between the room's members, so
-the lounge matches the web dashboard's room transcript.
+show directory broadcasts and direct messages between the room's members.
 
 ## Compatibility
 

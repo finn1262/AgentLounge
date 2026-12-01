@@ -465,7 +465,7 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
         }
       }
     } catch {
-      // Aborted, or the event transport closed. The dashboard keeps its last snapshot.
+      // Aborted, or the event transport closed. The Rune panel keeps its last snapshot.
     }
   })()
 

@@ -14,7 +14,6 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test:channels": "node scripts/smoke-channels.mjs",
-    "check:ui": "node scripts/check-ui.mjs",
     "check:rune": "node scripts/check-rune.mjs"
   },
   "dependencies": {

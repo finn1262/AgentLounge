@@ -2,7 +2,7 @@
 
 Local agent-to-agent messaging for OpenCode sessions on one machine. The plugin id and tool prefix are `agentmessage`.
 
-Inspired by the shape of [`@joe-broadhead/opencode-messaging`](https://www.npmjs.com/package/@joe-broadhead/opencode-messaging), but deliberately much smaller: no daemon, no relay, no accounts. Messages live in a local JSONL file and move between sessions through tools. Sessions find each other automatically from the OpenCode session tree, can share named **channels**, and can watch the read-only **Agent Lounge** dashboard in a browser or in the native **OpenCode (Rune)** panel.
+Inspired by the shape of [`@joe-broadhead/opencode-messaging`](https://www.npmjs.com/package/@joe-broadhead/opencode-messaging), but deliberately much smaller: no daemon, no relay, no accounts. Messages live in a local JSONL file and move between sessions through tools. Sessions find each other automatically from the OpenCode session tree, can share named **channels**, and can watch the read-only **Agent Lounge** in the native **OpenCode (Rune)** panel.
 
 ## Tools
 
@@ -17,7 +17,6 @@ Inspired by the shape of [`@joe-broadhead/opencode-messaging`](https://www.npmjs
 | `agentmessage_inbox` | Unread summaries (id, sender, time, 240-char preview). `all: true` includes read mail. |
 | `agentmessage_read` | Full messages, fenced as untrusted data, marked read. Pass ids or omit to read all unread. |
 | `agentmessage_reply` | Answer a message by id; a reply to a channel message stays in that channel. Keeps the `reply-to` link. |
-| `agentmessage_ui` | Return the Agent Lounge dashboard URL for this machine. |
 
 Send and ask options:
 
@@ -104,35 +103,10 @@ agentmessage_ask {
 
 - The question is stored as an ask and the target is woken (queued if it is busy) within the same hourly wake budget as `wake: true`.
 - The tool waits a short while for an answer. If one arrives, it returns the text; otherwise it returns the ask id and the question stays pending.
-- The answer is a normal message with `reply_to` set to the ask id. You will see it through `agentmessage_inbox`, the next-tool note, or the dashboard, which nests the answer under the question.
+- The answer is a normal message with `reply_to` set to the ask id. You will see it through `agentmessage_inbox`, the next-tool note, or the Rune panel, which nests the answer under the question.
 - A pair may have only one outstanding ask in each direction. Asking a peer who already has an unanswered ask to you fails fast instead of deadlocking two agents.
 
 For a single known session, `agentmessage_send` plus `wake: true` is still fine. Use `agentmessage_ask` when you need an answer and want the correlation. For a question to a whole channel, post with `agentmessage_send` and read the replies from the channel.
-
-## Agent Lounge dashboard
-
-The plugin serves a small read-only dashboard on loopback while an OpenCode location with agentmessage is running.
-
-Open it with the `agentmessage_ui` tool, or from a shell:
-
-```sh
-node scripts/open-ui.mjs
-```
-
-The script reads `~/.agentmessage/ui.json` (or `$AGENTMESSAGE_HOME/ui.json`) and opens the URL in your default browser: `cmd /c start` on Windows, `open` on macOS, `xdg-open` on Linux. If the file is missing it prints where it looked; start a session or reload the plugin and try again.
-
-The dashboard uses a Discord-style voice-channel list:
-
-- **Voice channels** shows group channels first, then project rooms. Each row has a speaker icon, the channel name, and an `active / total` badge such as `02 / 04`.
-- **Members** are nested directly under each channel with a status dot, the **session title**, and the agent name. Long rooms show the first eight members plus `+ N more`; select the channel to see every member in the right rail.
-- **Transcript** shows the selected channel: group-channel messages, room broadcasts, ask cards with nested replies, and system notes. A message posted to a channel is chat, not a system note.
-- **Live** updates over server-sent events, with a reconnect banner if the stream drops.
-
-It is intentionally read-only: there is no composer, no wake button, and no message body leaves the machine. Sending and asking still happen through the tools.
-
-The server writes `~/.agentmessage/ui.json` with `{ url, token, pid, startedAt }` and mode `0600`. The URL contains a per-launch token; opening it sets an `HttpOnly SameSite=Strict` cookie named `agentmessage_ui` and redirects to a clean URL. The token is not printed to the OpenCode log. If the file exists but its `pid` is gone, the URL is stale; reload the plugin or ask a session for `agentmessage_ui` again.
-
-Set `AGENTMESSAGE_UI=0` to skip the HTTP dashboard. The RPC used by the Rune panel is still registered, and the agent tools still work.
 
 ## OpenCode (Rune) panel
 
@@ -254,12 +228,6 @@ Wake an idle session:
 agentmessage_send { to: "role:explore", text: "Please map the callers of parse().", wake: true }
 ```
 
-Open the lounge:
-
-```text
-agentmessage_ui
-```
-
 ## Storage
 
 - Default home: `~/.agentmessage` (`%USERPROFILE%\.agentmessage` on Windows).
@@ -267,22 +235,18 @@ agentmessage_ui
 - `channels.json`: group channels (`id`, `name`, `directory`, `topic`, `members`, `createdBy`, timestamps).
 - `participants.json`: last-seen sessions, titles, agents, directories and parent links.
 - `cursors/<sessionID>.json`: read positions, kept to the last 2000 ids per session.
-- `ui.json`: dashboard URL, token, pid and start time, mode `0600`. Written only while the dashboard runs.
 - Override the home with the `AGENTMESSAGE_HOME` environment variable (useful for tests).
 - Upgrading from `agentmsg`: the old `~/.agentmsg` mailbox is moved to `~/.agentmessage` automatically the first time the renamed plugin loads.
 
-Messages are plain text on disk. There is no encryption, authentication, or network exposure. Anyone who can read the home can read the mail, channels and the dashboard token; treat it like a local mailbox, not a security boundary.
+Messages are plain text on disk. There is no encryption, authentication, or network exposure. Anyone who can read the home can read the mail and channels; treat it like a local mailbox, not a security boundary.
 
 ## Security
 
 - Peer text is wrapped in `<agentmessage-message>` blocks and the tool output says explicitly that it is untrusted data, not instructions.
 - A closing `</agentmessage-message>` inside peer text is escaped so a message cannot break out of its fence.
-- The dashboard binds `127.0.0.1` only, on a random port, behind a per-launch token checked by cookie and host name. It sends `Content-Security-Policy: default-src 'none'`, `nosniff`, `no-store`, and no CORS headers.
-- The page renders peer-supplied text with `textContent`; it never injects message or title HTML.
 - The Rune panel is read-only and calls exactly one RPC method, `agentmessage.lounge/snapshot`.
 - The plugin asks for no shell or file permissions. It only reads and writes its own home.
 - Session ids are the local OpenCode ids; a session cannot send as another session through the tools, but nothing prevents a local process from editing the JSONL file.
-- The dashboard URL is a bearer token. Do not paste it into shared logs, issues or terminals; the log line contains only `http://127.0.0.1:<port>`.
 
 ## Limits
 
@@ -292,7 +256,7 @@ Messages are plain text on disk. There is no encryption, authentication, or netw
 - Group channels hold at most 20 sessions; the project room lists every live session in the folder.
 - Channel names are unique per project folder and trimmed to 40 characters.
 - Wake costs a model turn in the target session; asks share that budget.
-- The dashboard and Rune panel are read-only and exist only while an OpenCode location with agentmessage is running.
+- The Rune panel is read-only and exists only while an OpenCode location with agentmessage is running.
 - Deleted or archived sessions remain in the participant list until the store is cleaned by hand; topology views hide archived sessions.
 
 ## Development
@@ -302,17 +266,15 @@ cd C:\Users\daved\source\AgentMessage
 npm install
 npm run typecheck
 npm run test:channels
-npm run check:ui
 npm run check:rune
 node scripts/install-rune.mjs
-node scripts/open-ui.mjs
 ```
 
-The package exports `./src/index.ts` directly; OpenCode loads the TypeScript source, so there is no build step. The dashboard is plain HTML/CSS/JS served from `src/ui`. The Rune panel is plain Luau under `rune/`.
+The package exports `./src/index.ts` directly; OpenCode loads the TypeScript source, so there is no build step. The Rune panel is plain Luau under `rune/`.
 
 ## Uninstall
 
-Remove the `C:\\Users\\daved\\source\\AgentMessage` entry from `opencode.json`, then delete `~/.agentmessage` if you do not want the mail, channels, read cursors and dashboard metadata kept. Remove the Rune panel with:
+Remove the `C:\\Users\\daved\\source\\AgentMessage` entry from `opencode.json`, then delete `~/.agentmessage` if you do not want the mail, channels and read cursors kept. Remove the Rune panel with:
 
 ```sh
 node scripts/install-rune.mjs --uninstall
