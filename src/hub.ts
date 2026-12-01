@@ -194,6 +194,18 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
     stateVersion += 1
   }
 
+  // Chain destructive removal after any in-flight participant flush. A batch
+  // captured before session.deleted must not resurrect the session after the
+  // delete has run.
+  function removeParticipantLater(id: string): Promise<void> {
+    flushing = flushing
+      .then(async () => {
+        if (removed.has(id)) await store.removeParticipant(id)
+      })
+      .catch(() => {})
+    return flushing
+  }
+
   function resolve(id: string, status: SessionStatus): { activity: Activity; tool?: string } {
     const record = activities.get(id)
     if (!record) return { activity: status === "working" ? "working" : "idle" }
@@ -304,7 +316,7 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       }
       case "session.deleted": {
         forget(id)
-        void store.removeParticipant(id).catch(() => undefined)
+        void removeParticipantLater(id)
         break
       }
       case "session.status": {

@@ -665,7 +665,8 @@ export async function removeParticipant(sessionID: string): Promise<boolean> {
         }
         touched = true
       }
-      if (!entry.members.length && touched) {
+      if (!entry.members.length && touched && !entry.createdBy) {
+        // No creator to hand this empty channel to; it can never be used.
         delete all[channelID]
         changed = true
         continue
@@ -1071,13 +1072,18 @@ export async function markRead(sessionID: string, ids: readonly string[]) {
 
 export async function resolveDirectory(name: string, current: string): Promise<string> {
   if (name === "." || name === "" || name.toLowerCase() === "self") return current
+  const fold = (value: string) =>
+    process.platform === "win32" || process.platform === "darwin" ? value.toLowerCase() : value
   const all = await participants()
-  const wanted = name.toLowerCase()
+  const wanted = fold(name)
   const matches = [
     ...new Set(
       all
         .map((participant) => participant.directory)
-        .filter((directory) => basename(directory).toLowerCase() === wanted || normalize(directory) === normalize(name)),
+        .filter(
+          (directory) =>
+            fold(basename(directory)) === wanted || normalize(directory) === normalize(name),
+        ),
     ),
   ]
   if (matches.length === 1) return matches[0]
@@ -1186,8 +1192,9 @@ async function pruneMessagesInternal(options: PruneOptions): Promise<{
     const maxMessages = positive(options.maxMessages)
     const maxBytes = positive(options.maxBytes)
     if (maxMessages !== undefined || maxBytes !== undefined) {
-      const limitMessages = maxMessages === undefined ? Infinity : Math.floor(maxMessages)
-      const limitBytes = maxBytes === undefined ? Infinity : Math.floor(maxBytes)
+      const limitMessages =
+        maxMessages === undefined ? Infinity : Math.max(1, Math.floor(maxMessages))
+      const limitBytes = maxBytes === undefined ? Infinity : Math.max(1, Math.floor(maxBytes))
       const selected: Message[] = []
       let bytes = 0
       for (let index = kept.length - 1; index >= 0; index -= 1) {
@@ -1257,24 +1264,34 @@ async function pruneChannelsInternal(
         entry.members = entry.members.filter((member) => !removed.has(member))
         touched = true
       }
-      // Channel membership must point at a known participant. This cleans up
-      // legacy/dead members that never had a participant record and would
-      // otherwise consume the 20-member cap forever.
-      const liveMembers = entry.members.filter((member) => remainingParticipants.has(member))
-      if (liveMembers.length !== entry.members.length) {
-        entry.members = liveMembers
-        touched = true
+      const stale = emptyCutoff !== undefined && entry.updatedAt < emptyCutoff
+      // Only old channels are checked for legacy members without participant
+      // records. A fresh channel may legitimately contain a live session whose
+      // batched participant write has not landed yet.
+      if (stale && remainingParticipants.size > 0) {
+        const liveMembers = entry.members.filter((member) => remainingParticipants.has(member))
+        if (liveMembers.length !== entry.members.length) {
+          entry.members = liveMembers
+          touched = true
+        }
       }
-      if (entry.createdBy && !remainingParticipants.has(entry.createdBy)) {
-        if (entry.members.length) entry.createdBy = entry.members[0]
-        else delete entry.createdBy
-        touched = true
+      const creatorGone =
+        entry.createdBy !== undefined &&
+        (removed.has(entry.createdBy) ||
+          (stale && remainingParticipants.size > 0 && !remainingParticipants.has(entry.createdBy)))
+      if (creatorGone && entry.createdBy) {
+        if (entry.members.length) {
+          entry.createdBy = entry.members[0]
+          touched = true
+        } else {
+          // The recorded creator was removed and nobody is left: delete now.
+          delete all[channelID]
+          pruned += 1
+          changed = true
+          continue
+        }
       }
-      const expiredEmpty =
-        emptyCutoff !== undefined && entry.members.length === 0 && entry.updatedAt < emptyCutoff
-      const ownerGone =
-        entry.members.length === 0 && entry.createdBy !== undefined && removed.has(entry.createdBy)
-      if (expiredEmpty || ownerGone) {
+      if (stale && entry.members.length === 0) {
         delete all[channelID]
         pruned += 1
         changed = true

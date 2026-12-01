@@ -227,6 +227,25 @@ describe("channel scope", () => {
     expect(await store.removeParticipant("missing")).toBe(false)
   })
 
+  it("keeps an empty channel when a non-owner last member is removed", async () => {
+    const { store, home } = await freshStore()
+    const directory = join(home, "project")
+    await store.touchParticipant(participant("a", directory, { title: "A" }))
+    await store.touchParticipant(participant("b", directory, { title: "B" }))
+    const channel = await store.createChannel({
+      name: "owned",
+      directory,
+      members: ["a"],
+      createdBy: "a",
+    })
+    await store.leaveChannel(channel.id, "a")
+    await store.joinChannel(channel.id, "b", directory)
+    expect(await store.removeParticipant("b")).toBe(true)
+    const kept = await store.channel(channel.id)
+    expect(kept?.members).toEqual([])
+    expect(kept?.createdBy).toBe("a")
+  })
+
   it("prunes channel members that have no participant record", async () => {
     const { store, home } = await freshStore()
     const directory = join(home, "project")
@@ -237,6 +256,10 @@ describe("channel scope", () => {
       members: ["alive", "dead"],
       createdBy: "alive",
     })
+    const file = join(home, "channels.json")
+    const stored = JSON.parse(readFileSync(file, "utf8")) as Record<string, any>
+    stored[channel.id].updatedAt = Date.now() - 10 * 86_400_000
+    writeFileSync(file, JSON.stringify(stored))
     await store.prune({ maxParticipantAgeDays: 1 })
     expect((await store.channel(channel.id))?.members).toEqual(["alive"])
   })
