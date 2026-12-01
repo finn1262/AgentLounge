@@ -311,10 +311,11 @@ npm run typecheck
 npm test
 npm run test:channels
 npm run check:rune
+npm run preview:rune
 node scripts/install-rune.mjs
 ```
 
-`npm test` runs Vitest; `npm run test:channels` runs the home-scoped channel smoke test. The package exports `./src/index.ts` directly; OpenCode loads the TypeScript source, so there is no build step. The Rune panel is plain Luau under `rune/`.
+`npm test` runs Vitest; `npm run test:channels` runs the home-scoped channel smoke test; `npm run preview:rune` renders split and stacked Rune screenshots into `out/` from the fixture. The package exports `./src/index.ts` directly; OpenCode loads the TypeScript source, so there is no build step. The Rune panel is plain Luau under `rune/`.
 
 ## Uninstall
 

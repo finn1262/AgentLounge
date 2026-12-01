@@ -179,6 +179,8 @@ rune/
 scripts/
   install-rune.mjs
   check-rune.mjs
+  preview-rune-panel.mjs
+  rune-preview/        fixture snapshot + preview-only init.luau
 docs/agentmessage/rune-ui.md
 ```
 
@@ -186,6 +188,12 @@ docs/agentmessage/rune-ui.md
 the required files, `/lounge`, the redesigned header/sidebar/transcript
 features, responsive one-pane behavior, the read-only contract, nested member
 titles and a substantial view, then exits 0.
+
+`npm run preview:rune` renders the panel headlessly through the Rune desktop
+binary and writes `out/rune-panel-split.png`, `out/rune-panel-stacked.png` and
+the matching element trees. It uses the fixture in `scripts/rune-preview/` and
+never touches real mail. Set `OPENCODE_DESKTOP` if the desktop binary is not in
+the default location.
 
 For development, load the folder directly with Rune's `--plugin-dir` flag if
 your build supports it, for example `--plugin-dir "<repo>/rune"`.

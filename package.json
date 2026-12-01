@@ -15,7 +15,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:channels": "node scripts/smoke-channels.mjs",
-    "check:rune": "node scripts/check-rune.mjs"
+    "check:rune": "node scripts/check-rune.mjs",
+    "preview:rune": "node scripts/preview-rune-panel.mjs"
   },
   "dependencies": {
     "@opencode/plugin": "2.4.3"
