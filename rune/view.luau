@@ -106,7 +106,8 @@ local function channelRow(env: any, v: View, channel: any, index: number): UiNod
     local total = #members
     local kind = env.channelKind(channel)
 
-    local label = "🔊  " .. tostring(channel.name or "channel") .. "    " .. zeroPad(active) .. " / " .. zeroPad(total)
+    local label = "🔊  " .. tostring(channel.name or "channel")
+    label = label .. (if active > 0 then "    " .. zeroPad(active) .. " talking" else "    quiet")
     if kind == "room" then
         label = label .. "  · room"
     end
@@ -117,7 +118,7 @@ local function channelRow(env: any, v: View, channel: any, index: number): UiNod
         table.insert(nested, memberRow(members[memberIndex], memberIndex))
     end
     if total == 0 then
-        table.insert(nested, ui.text("No live members", { size = 11, color = "text-weaker" }))
+        table.insert(nested, ui.text("No one is talking", { size = 11, color = "text-weaker" }))
     elseif total > shown then
         table.insert(nested, ui.text("+ " .. tostring(total - shown) .. " more", { size = 11, color = "text-weaker" }))
     end
@@ -190,7 +191,9 @@ local function messageCard(message: any, index: number): UiNode
     if type(message.from) == "table" and type(message.from.agent) == "string" and message.from.agent ~= "" then
         table.insert(top, text("· " .. message.from.agent, { size = 11, color = "text-weaker", noWrap = true }))
     end
-    if type(message.kind) == "string" and message.kind ~= "" then
+    -- Channel chat is plain message history: notes look like normal chat,
+    -- asks and answers keep a small badge, replies keep a quiet reference.
+    if message.kind == "ask" or message.kind == "answer" then
         table.insert(top, ui.badge({ text = message.kind }))
     end
     if message.replyTo ~= nil then
@@ -205,12 +208,9 @@ local function messageCard(message: any, index: number): UiNode
     return ui.col({
         key = "message-" .. tostring(message.id or index),
         w = "full",
-        gap = 4,
-        pad = 10,
-        radius = 6,
-        fill = "surface-1",
-        border = "border-weak",
-        borderWidth = 1,
+        gap = 3,
+        py = 7,
+        px = 2,
     }, {
         ui.row({ w = "full", align = "center", gap = 6 }, top),
         ui.text(tostring(message.text or message.preview or ""), {
@@ -225,7 +225,6 @@ end
 local function transcriptHeader(env: any, channel: any): UiNode
     local members = env.members(channel)
     local messages = env.messages(channel)
-    local directory = tostring(channel.directory or "")
     local top = {
         ui.text("🔊", { size = 14, noWrap = true }),
         text(channel.name or "channel", {
@@ -239,28 +238,13 @@ local function transcriptHeader(env: any, channel: any): UiNode
         }),
         ui.badge({ text = env.channelKind(channel) }),
         ui.spacer({ grow = 1 }),
-        ui.badge({ text = tostring(#members) .. " members" }),
+        ui.badge({ text = tostring(#members) .. " talking" }),
         ui.badge({ text = tostring(#messages) .. " messages" }),
     }
 
     local children: { UiNode } = {
         ui.row({ w = "full", align = "center", gap = 8 }, top),
     }
-    if directory ~= "" then
-        table.insert(children, ui.row({ w = "full", align = "center", gap = 6 }, {
-            text("Directory", { size = 10, weight = "semibold", color = "text-weaker", noWrap = true }),
-            ui.text(directory, {
-                size = 11,
-                color = "text-weaker",
-                mono = true,
-                truncate = true,
-                shrink = true,
-                minW = 0,
-                grow = 1,
-                selectable = true,
-            }),
-        }))
-    end
     if type(channel.topic) == "string" and channel.topic ~= "" then
         table.insert(children, ui.text(shortText(channel.topic, 200), {
             size = 12,

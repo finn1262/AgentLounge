@@ -18,7 +18,10 @@ export interface HubChannel {
   topic?: string
   createdBy?: string
   createdAt?: number
+  /** Everyone who belongs to the channel, including idle and offline sessions. */
   memberIDs: string[]
+  /** Members that are talking right now: speaking, thinking, working or waiting. */
+  activeMemberIDs: string[]
   active: number
 }
 
@@ -373,27 +376,41 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       }))
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
 
-    const working = new Set(rows.filter((row) => row.status === "working").map((row) => row.id))
+    // Discord-style presence: only sessions in a live turn stay connected to a channel.
+    // Idle sessions keep their membership so they can read history, but they are not shown.
+    const talking = new Set(
+      rows
+        .filter((row) => row.activity !== "idle" && row.activity !== "offline")
+        .map((row) => row.id),
+    )
     const channels: HubSnapshot["channels"] = [
-      ...groupChannels.map((channel) => ({
-        id: channel.id,
-        name: channel.name,
-        directory: channel.directory,
-        kind: "group" as const,
-        ...(channel.topic ? { topic: channel.topic } : {}),
-        ...(channel.createdBy ? { createdBy: channel.createdBy } : {}),
-        ...(channel.createdAt !== undefined ? { createdAt: channel.createdAt } : {}),
-        memberIDs: [...channel.members],
-        active: channel.members.filter((id) => working.has(id)).length,
-      })),
-      ...[...grouped.entries()].map(([directory, memberIDs]) => ({
-        id: "room:" + directory,
-        name: basename(directory) || directory,
-        directory,
-        kind: "room" as const,
-        memberIDs,
-        active: memberIDs.filter((id) => working.has(id)).length,
-      })),
+      ...groupChannels.map((channel) => {
+        const activeMemberIDs = channel.members.filter((id) => talking.has(id))
+        return {
+          id: channel.id,
+          name: channel.name,
+          directory: channel.directory,
+          kind: "group" as const,
+          ...(channel.topic ? { topic: channel.topic } : {}),
+          ...(channel.createdBy ? { createdBy: channel.createdBy } : {}),
+          ...(channel.createdAt !== undefined ? { createdAt: channel.createdAt } : {}),
+          memberIDs: [...channel.members],
+          activeMemberIDs,
+          active: activeMemberIDs.length,
+        }
+      }),
+      ...[...grouped.entries()].map(([directory, memberIDs]) => {
+        const activeMemberIDs = memberIDs.filter((id) => talking.has(id))
+        return {
+          id: "room:" + directory,
+          name: basename(directory) || directory,
+          directory,
+          kind: "room" as const,
+          memberIDs,
+          activeMemberIDs,
+          active: activeMemberIDs.length,
+        }
+      }),
     ]
     channels.sort(
       (a, b) =>

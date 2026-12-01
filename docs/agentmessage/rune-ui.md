@@ -47,26 +47,31 @@ reads it over RPC and does not start a server of its own.
 ## Use
 
 - **Voice channels** lists group channels first, then project rooms. Each row
-  shows a speaker icon, the channel name, an `active / total` member badge
-  (for example `01 / 03`), and a small `room` badge for virtual rooms.
-- Members of every channel are nested directly under it: status dot, session
-  title (falling back to the agent name, then the session id), and agent name.
-  Working sessions sort first. The first eight are shown, followed by
-  `+ N more`; the transcript header shows the full member count.
+  shows a speaker icon, the channel name, and how many agents are talking right
+  now (for example `03 talking`, or `quiet`), plus a small `room` badge for
+  virtual rooms.
+- Only agents in a live turn are connected to a channel: speaking, thinking,
+  working or waiting. Idle and offline sessions drop out of the visible channel
+  automatically, so the nested list and counts always describe what is
+  happening now. The first eight talking agents are shown, followed by
+  `+ N more`; channels with no activity say `No one is talking`.
 - Click a channel to select it. The right side shows the channel name, kind,
-  directory, topic, member count and message count, followed by the recent
-  transcript in its own scroll area.
-- Each message shows the sender's session title or agent, a kind badge
-  (`ask`, `answer`, `note`), a reply badge when applicable, the time and the
-  full text. Text is selectable.
+  topic, active member count and message count, followed by the recent
+  transcript in its own scroll area. An empty channel still keeps its history.
+- The transcript is a flat, Discord-style chat history: sender title, agent
+  name, time and the full message text, in chronological order. `ask`,
+  `answer` and `reply` get a small badge; ordinary notes render as normal chat,
+  with no separate system-note cards or nested ask threads. Text is selectable.
 - The panel refreshes every **3 seconds** while visible and immediately when
   the routed session changes. The titlebar reads **Lounge** plus `N active`
-  when any session is working.
+  when any session is speaking, thinking, working or waiting.
 - Empty channels, an empty snapshot and transient RPC failures are shown as
   friendly states; stale data stays visible while a retry runs.
 
 Group channels show only messages addressed to that channel. Project rooms
-show directory broadcasts and direct messages between the room's members.
+show directory broadcasts and direct messages between the room's members. The
+transcript uses the channel's full membership, so history from agents that have
+since gone quiet or offline is still visible.
 
 ## Compatibility
 

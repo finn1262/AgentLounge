@@ -10,8 +10,9 @@ and tests are built against the shapes below.
   its project room.
 - A channel is a Discord-like room: several sessions share one transcript.
 - The Rune panel shows a Discord voice-channel style list: speaker icon,
-  channel name, active/total member badge, and the session titles of the members
-  nested under the channel.
+  channel name, a live `talking` count, and the session titles of the agents
+  that are in a live turn, nested under the channel. Idle and offline sessions
+  drop out of the visible list automatically but keep their channel history.
 - Rune gets a native panel over a plugin RPC. It is read-only; sending stays in
   the agent tools.
 - Existing directory broadcasts (`#<folder>`) and session-to-session messages
@@ -225,8 +226,9 @@ channels: {
   topic?: string
   createdBy?: string
   createdAt?: number
-  memberIDs: string[]
-  active: number              // members with status "working"
+  memberIDs: string[]         // full membership, including idle/offline sessions
+  activeMemberIDs: string[]   // members speaking, thinking, working or waiting
+  active: number              // activeMemberIDs.length
 }[]
 ```
 
@@ -252,13 +254,15 @@ Native Luau panel following the AgentKaban Rune pattern:
 - `rune/init.luau`: state, polling, titlebar item, command, panel registration.
   - Panel id `main`, title `Agent Lounge`, width 900, launcher/fallback.
   - Refresh every 3 seconds while visible; also refresh on routed-change.
-  - Titlebar label `Lounge` plus `N active` when any session is working.
+  - Titlebar label `Lounge` plus `N active` when any session is speaking,
+    thinking, working or waiting.
   - Command `/lounge` and a keyboard bind (mod+shift+l).
 - `rune/view.luau`: full-height panel with a left voice-channel list (speaker
-  icon, name, active/total count, the first eight member session titles plus
-  `+ N more`) and a right transcript for the selected channel. Read-only. Use
-  `ui.*` components from `@opencode/ui`, independent scroll areas, and
-  `v:Memo`.
+  icon, name, talking count, the first eight talking session titles plus
+  `+ N more`) and a right chat transcript for the selected channel. Only agents
+  in a live turn are visible; idle and offline sessions disconnect from the
+  list automatically. Read-only. Use `ui.*` components from `@opencode/ui`,
+  independent scroll areas, and `v:Memo`.
 - `scripts/install-rune.mjs`: copy `rune/plugin.toml` and `rune/*.luau` into
   the Rune data directory under `plugins/agentmessage`:
   Windows `%APPDATA%\rune-opencode`, macOS
@@ -282,4 +286,5 @@ existing privacy/security posture prominent.
 - `npm run test:channels` passes (a home-scoped smoke test for create, join,
   send-to-channel, member/non-member inbox visibility, and leaving).
 - `node scripts/check-rune.mjs` passes.
+- `node scripts/install-rune.mjs` copies the updated panel.
 - Existing directory/session addressing keeps working.
