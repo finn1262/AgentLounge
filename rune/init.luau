@@ -69,26 +69,29 @@ return plugin.defineWindow(function(ctx)
         return out
     end
 
-    local function members(channel: any): { any }
-        local out = {}
+    -- Discord-style presence: an agent is "in" the channel only while it is in a live turn.
+    local function isTalking(session: any): boolean
+        if type(session) ~= "table" then return false end
+        local activity = tostring(session.activity or "")
+        if activity == "speaking" or activity == "thinking" or activity == "working" or activity == "waiting" then
+            return true
+        end
+        return session.status == "working"
+    end
+
+    -- Every session that belongs to the channel, including idle and offline ones.
+    -- Used for history filtering, never for the visible member list.
+    local function memberIDs(channel: any): { string }
+        local out: { string } = {}
         if type(channel) ~= "table" then return out end
         local seen: { [string]: boolean } = {}
-        local map: { [string]: any } = {}
-        for _, session in ipairs(knownSessions()) do
-            if type(session.id) == "string" then
-                map[session.id] = session
-            end
-        end
         local ids = channel.memberIDs
         if type(ids) == "table" then
             for _, id in ipairs(ids) do
                 local key = tostring(id)
-                if not seen[key] then
+                if key ~= "" and not seen[key] then
                     seen[key] = true
-                    local session = map[key]
-                    if session ~= nil then
-                        table.insert(out, session)
-                    end
+                    table.insert(out, key)
                 end
             end
         end
@@ -100,15 +103,49 @@ return plugin.defineWindow(function(ctx)
                     local id = tostring(session.id or "")
                     if id ~= "" and not seen[id] and tostring(session.directory or "") == directory then
                         seen[id] = true
-                        table.insert(out, session)
+                        table.insert(out, id)
                     end
                 end
             end
         end
+        return out
+    end
+
+    -- Only agents that are actively talking appear under a channel.
+    local function members(channel: any): { any }
+        local out = {}
+        if type(channel) ~= "table" then return out end
+        local map: { [string]: any } = {}
+        for _, session in ipairs(knownSessions()) do
+            if type(session.id) == "string" then
+                map[session.id] = session
+            end
+        end
+        local seen: { [string]: boolean } = {}
+        local declared = channel.activeMemberIDs
+        if type(declared) == "table" then
+            for _, id in ipairs(declared) do
+                local key = tostring(id)
+                local session = map[key]
+                if key ~= "" and not seen[key] and session ~= nil and isTalking(session) then
+                    seen[key] = true
+                    table.insert(out, session)
+                end
+            end
+        else
+            for _, key in ipairs(memberIDs(channel)) do
+                local session = map[key]
+                if session ~= nil and not seen[key] and isTalking(session) then
+                    seen[key] = true
+                    table.insert(out, session)
+                end
+            end
+        end
         table.sort(out, function(a, b)
-            local aWorking = a.status == "working"
-            local bWorking = b.status == "working"
-            if aWorking ~= bWorking then return aWorking end
+            local order: { [string]: number } = { speaking = 0, thinking = 1, working = 2, waiting = 3 }
+            local aRank = order[tostring(a.activity or "")] or 4
+            local bRank = order[tostring(b.activity or "")] or 4
+            if aRank ~= bRank then return aRank < bRank end
             local aLabel = string.lower(tostring(a.title or a.agent or a.id or ""))
             local bLabel = string.lower(tostring(b.title or b.agent or b.id or ""))
             return aLabel < bLabel
@@ -118,21 +155,13 @@ return plugin.defineWindow(function(ctx)
 
     local function activeCount(channel: any): number
         if type(channel) ~= "table" then return 0 end
-        local reported = tonumber(channel.active)
-        if reported ~= nil then
-            return math.max(0, math.floor(reported))
-        end
-        local count = 0
-        for _, session in ipairs(members(channel)) do
-            if session.status == "working" then count += 1 end
-        end
-        return count
+        return #members(channel)
     end
 
     local function globalActive(): number
         local count = 0
         for _, session in ipairs(knownSessions()) do
-            if session.status == "working" then count += 1 end
+            if isTalking(session) then count += 1 end
         end
         return count
     end
@@ -149,8 +178,7 @@ return plugin.defineWindow(function(ctx)
         local channelName = tostring(channel.name or "")
         local inChannel: { [string]: boolean } = {}
         if kind == "room" then
-            for _, session in ipairs(members(channel)) do
-                local id = tostring(session.id or "")
+            for _, id in ipairs(memberIDs(channel)) do
                 if id ~= "" then inChannel[id] = true end
             end
         end
@@ -195,6 +223,12 @@ return plugin.defineWindow(function(ctx)
         if type(id) == "string" and id ~= "" then
             for _, channel in ipairs(list) do
                 if channelKey(channel) == id then return id end
+            end
+        end
+        for _, channel in ipairs(list) do
+            if #members(channel) > 0 then
+                local activeKey = channelKey(channel)
+                if activeKey ~= "" then return activeKey end
             end
         end
         if list[1] ~= nil then

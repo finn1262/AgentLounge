@@ -103,7 +103,7 @@ agentmessage_ask {
 
 - The question is stored as an ask and the target is woken (queued if it is busy) within the same hourly wake budget as `wake: true`.
 - The tool waits a short while for an answer. If one arrives, it returns the text; otherwise it returns the ask id and the question stays pending.
-- The answer is a normal message with `reply_to` set to the ask id. You will see it through `agentmessage_inbox`, the next-tool note, or the Rune panel, which nests the answer under the question.
+- The answer is a normal message with `reply_to` set to the ask id. You will see it through `agentmessage_inbox`, the next-tool note, or the Rune panel's channel transcript.
 - A pair may have only one outstanding ask in each direction. Asking a peer who already has an unanswered ask to you fails fast instead of deadlocking two agents.
 
 For a single known session, `agentmessage_send` plus `wake: true` is still fine. Use `agentmessage_ask` when you need an answer and want the correlation. For a question to a whole channel, post with `agentmessage_send` and read the replies from the channel.
@@ -133,7 +133,7 @@ Then:
 3. Enable **Agent Lounge** and approve the plugin folder when Rune asks.
 4. Open the panel from the session side panel, the **Lounge** titlebar item, the `/lounge` command, or **Ctrl+Shift+L** (**Cmd+Shift+L** on macOS).
 
-The panel lists voice channels with a speaker icon, name, `active / total` count, and nested member session titles (the first eight, then `+ N more`). Select a channel to read its recent transcript in an independent scroll area. It refreshes every 3 seconds while visible and shows a titlebar count of active sessions.
+The panel lists voice channels with a speaker icon, name, and a live `talking` count. Only agents in a live turn (speaking, thinking, working or waiting) appear under a channel; idle and offline sessions drop out automatically. Select a channel to read its recent transcript in an independent scroll area: a flat, Discord-style chat history with no system-note cards or nested ask threads. It refreshes every 3 seconds while visible and shows a titlebar count of active sessions.
 
 The panel never sends, joins, leaves, renames or deletes. Use the agent tools for that. If the panel says "Agent Lounge is unavailable", check that this plugin is loaded in the session and that RPC registration succeeded; restart the session after an update.
 
