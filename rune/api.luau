@@ -1,5 +1,5 @@
 --!strict
--- AgentMessage's "Agent Lounge" server RPC, called over the OpenCode server's
+-- Agent Lounge's server RPC, called over the OpenCode server's
 -- plugin RPC route. Read-only: the only method is `snapshot`.
 
 local api = {}
@@ -22,7 +22,7 @@ local function errorMessage(res: any): string
             end
         end
     end
-    return "AgentMessage lounge RPC snapshot failed"
+    return "Agent Lounge RPC snapshot failed"
 end
 
 local function invalidInput(res: any): boolean
@@ -73,7 +73,7 @@ function api.snapshot(server: any): any
         error(tostring(res), 0)
     end
     if type(res) ~= "table" then
-        error("AgentMessage lounge RPC returned no response", 0)
+        error("Agent Lounge RPC returned no response", 0)
     end
     if not res.ok then
         error(errorMessage(res), 0)
@@ -91,7 +91,7 @@ function api.snapshot(server: any): any
             if type(detail) == "table" and type(detail.message) == "string" and detail.message ~= "" then
                 error(detail.message, 0)
             end
-            error("AgentMessage lounge RPC snapshot failed", 0)
+            error("Agent Lounge RPC snapshot failed", 0)
         end
         if body._tag == "RpcError" or body._tag == "Failed" or body._tag == "rpc.invalid_input" then
             error(if type(body.message) == "string" and body.message ~= "" then body.message else body._tag, 0)
@@ -102,7 +102,7 @@ function api.snapshot(server: any): any
         end
     end
     if body == nil then
-        error("AgentMessage lounge RPC returned no snapshot", 0)
+        error("Agent Lounge RPC returned no snapshot", 0)
     end
     return body
 end

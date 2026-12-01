@@ -1,9 +1,9 @@
 {
-  "name": "agentmessage",
-  "version": "0.4.0",
+  "name": "agentlounge",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
-  "description": "Local agent-to-agent messaging for OpenCode sessions",
+  "description": "Local agent-to-agent lounge for OpenCode sessions",
   "exports": {
     ".": "./src/index.ts"
   },
@@ -13,14 +13,17 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "test:channels": "node scripts/smoke-channels.mjs",
-    "check:rune": "node scripts/check-rune.mjs"
+    "check:rune": "node scripts/check-rune.mjs",
+    "preview:rune": "node scripts/preview-rune-panel.mjs"
   },
   "dependencies": {
     "@opencode/plugin": "2.4.3"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
   }
 }

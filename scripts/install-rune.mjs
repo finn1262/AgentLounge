@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url"
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(scriptDir, "..")
 const runeSource = join(repoRoot, "rune")
+// The Rune plugin id and install folder stay "agentmessage" for compatibility.
 const pluginID = "agentmessage"
 const pluginName = "Agent Lounge"
 
@@ -137,5 +138,5 @@ console.log("  2. Open Settings > Extensions > Plugins.")
 console.log('  3. Enable "' + pluginName + '" and approve the plugin folder when Rune asks.')
 console.log("  4. Open the panel from the session side panel, the Lounge titlebar item, /lounge, or " + keybind + ".")
 console.log("")
-console.log("The panel is read-only and needs the AgentMessage OpenCode plugin running (agentmessage.lounge RPC).")
+console.log("The panel is read-only and needs the Agent Lounge OpenCode plugin running (agentmessage.lounge RPC).")
 console.log("This script never edits the global OpenCode config.")

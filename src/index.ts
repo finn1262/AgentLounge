@@ -3,7 +3,8 @@ import { basename } from "node:path"
 import * as store from "./store"
 import { createHub, type Hub, type HubSnapshot } from "./hub"
 import { loungeRpc } from "./rpc"
-import { listSessions, peers, resolveAddress, statusOf, type Target } from "./peers"
+import { hasMore as hasMoreMessages, newestMessages } from "./select"
+import { listSessions, peers, resolveAddress, statusOf, type SessionInfo, type Target } from "./peers"
 
 type Json = Record<string, unknown>
 
@@ -220,12 +221,26 @@ async function requireChannel(
 }
 
 // Member addresses may expand to several sessions; #<folder> expands to the live sessions there.
+function participantFromInfo(info: SessionInfo, fallbackDirectory: string): store.Participant {
+  return {
+    sessionID: String(info.id),
+    directory: info.location?.directory ?? fallbackDirectory,
+    lastSeen: Date.now(),
+    ...(info.title ? { title: info.title } : {}),
+    ...(info.agent ? { agent: String(info.agent) } : {}),
+    ...(info.parentID ? { parentID: String(info.parentID) } : {}),
+    ...(info.projectID ? { projectID: String(info.projectID) } : {}),
+  }
+}
+
+// Member addresses may expand to several sessions; #<folder> expands to the live sessions there.
 async function resolveMemberIDs(
   ctx: Plugin.Context,
   self: store.Participant,
   members: readonly string[] | undefined,
 ): Promise<string[]> {
   const out: string[] = []
+  const infos: SessionInfo[] = []
   for (const raw of members ?? []) {
     const target = await resolveAddress(ctx, self.sessionID, String(raw ?? ""))
     if (target.kind === "channel") {
@@ -237,12 +252,22 @@ async function resolveMemberIDs(
     }
     if (target.kind === "many") {
       out.push(...target.infos.map((info) => String(info.id)))
+      infos.push(...target.infos)
     } else if (target.kind === "session") {
       out.push(String(target.info.id))
+      infos.push(target.info)
     } else {
       const sessions = await listSessions(ctx, { directory: target.directory })
       out.push(...sessions.map((info) => String(info.id)))
+      infos.push(...sessions)
     }
+  }
+  // Channel membership must imply a participant record, otherwise a dead
+  // invitee can occupy a seat forever and prune cannot identify it.
+  if (infos.length) {
+    await store.touchParticipants(
+      infos.map((info) => participantFromInfo(info, self.directory)),
+    )
   }
   return [...new Set(out)]
 }
@@ -337,9 +362,10 @@ async function deliverChannel(
   }
   const targets: string[] = []
   if (wake === true) {
-    for (const memberID of channel.members) {
-      if (memberID === from.sessionID) continue
-      if ((await store.wakesInLastHour(from.sessionID, memberID)) >= WAKE_BUDGET) continue
+    const members = channel.members.filter((memberID) => memberID !== from.sessionID)
+    const used = await store.wakeCounts(from.sessionID, members)
+    for (const memberID of members) {
+      if ((used.get(memberID) ?? 0) >= WAKE_BUDGET) continue
       targets.push(memberID)
     }
     if (targets.length) message.wakeTo = targets
@@ -489,6 +515,17 @@ function contentOf(result: ToolResult): Array<{ type: "text"; text: string }> {
   ]
 }
 
+function envNumber(primary: string, legacy?: string): number | undefined {
+  for (const name of legacy ? [primary, legacy] : [primary]) {
+    const raw = process.env[name]?.trim()
+    if (!raw) continue
+    const value = Number(raw)
+    // Zero/negative retention would wipe the store; treat it as unset.
+    if (Number.isFinite(value) && value > 0) return value
+  }
+  return undefined
+}
+
 export default Plugin.define({
   id: "agentmessage",
   async setup(ctx) {
@@ -589,15 +626,15 @@ export default Plugin.define({
           }
           if (action === "join") {
             const channel = await requireChannel(ctx, self, value.channel)
-            const joined = await store.joinChannel(channel.id, self.sessionID)
+            const joined = await store.joinChannel(channel.id, self.sessionID, self.directory)
             return json({ action: "join", channel: await channelView(ctx, self, joined) })
           }
           if (action === "leave") {
             const channel = await requireChannel(ctx, self, value.channel)
-            await store.leaveChannel(channel.id, self.sessionID)
-            const remaining = await store.channel(channel.id)
-            // Last member out deletes the channel, leaving no channel view to return.
-            if (!remaining) return json({ action: "delete", deleted: true })
+            const remaining = await store.leaveChannel(channel.id, self.sessionID)
+            // Leaving keeps an empty channel for the creator; only a concurrent
+            // delete can make the returned channel disappear.
+            if (!remaining) throw new Error('Channel "' + channel.name + '" no longer exists.')
             return json({ action: "leave", channel: await channelView(ctx, self, remaining) })
           }
           if (action === "invite") {
@@ -752,17 +789,7 @@ export default Plugin.define({
           if (target.info.id === self.sessionID) {
             throw new Error("agentmessage_ask needs a peer, not yourself.")
           }
-          const all = await store.messages()
-          const unanswered = all.find(
-            (entry) =>
-              entry.kind === "ask" &&
-              entry.from.sessionID === target.info.id &&
-              entry.to.kind === "session" &&
-              entry.to.sessionID === self.sessionID &&
-              !all.some(
-                (reply) => reply.replyTo === entry.id && reply.from.sessionID === self.sessionID,
-              ),
-          )
+          const unanswered = await store.unansweredAsk(target.info.id, self.sessionID)
           if (unanswered) {
             throw new Error(
               'The peer already has an unanswered ask to you ("' +
@@ -824,10 +851,7 @@ export default Plugin.define({
             if (context.signal.aborted) {
               return pending("Interrupted while waiting; the reply will arrive later.", Date.now() - started)
             }
-            const received = await store.received(self.sessionID, self.directory)
-            const answer = received.find(
-              (entry) => entry.replyTo === message.id && entry.from.sessionID === target.info.id,
-            )
+            const answer = await store.findReply(self.sessionID, message.id, target.info.id)
             if (answer) {
               await store.markRead(self.sessionID, [answer.id])
               return json({
@@ -853,9 +877,66 @@ export default Plugin.define({
       })
 
       editor.add({
+        name: "agentmessage_prune",
+        description:
+          "Prune local Agent Lounge storage: delete messages older than max_age_days, keep only the newest max_messages or max_bytes, remove participant records older than max_participant_age_days, and clean orphan cursors and empty channels. Use dry_run to preview without writing. Removed messages cannot be recovered.",
+        input: object({
+          max_age_days: {
+            type: "number",
+            description: "Delete messages older than this many days.",
+          },
+          max_messages: {
+            type: "number",
+            description: "Keep only the newest N messages.",
+          },
+          max_bytes: {
+            type: "number",
+            description: "Keep only the newest messages that fit within this many bytes.",
+          },
+          max_participant_age_days: {
+            type: "number",
+            description: "Remove participant records whose lastSeen is older than this many days.",
+          },
+          dry_run: {
+            type: "boolean",
+            description: "Report what would be pruned without writing anything.",
+          },
+        }),
+        execute: async (input, _context) => {
+          const value = input as {
+            max_age_days?: number
+            max_messages?: number
+            max_bytes?: number
+            max_participant_age_days?: number
+            dry_run?: boolean
+          }
+          const result = await store.prune({
+            ...(typeof value.max_age_days === "number"
+              ? { maxAgeDays: value.max_age_days }
+              : {}),
+            ...(typeof value.max_messages === "number"
+              ? { maxMessages: value.max_messages }
+              : {}),
+            ...(typeof value.max_bytes === "number" ? { maxBytes: value.max_bytes } : {}),
+            ...(typeof value.max_participant_age_days === "number"
+              ? { maxParticipantAgeDays: value.max_participant_age_days }
+              : {}),
+            dryRun: value.dry_run === true,
+          })
+          return json({
+            ...result,
+            note: result.dryRun
+              ? "Dry run: nothing was removed."
+              : "Retention applied to local Agent Lounge storage.",
+            hint: "Run with dry_run: true first. Messages are stored locally in messages.jsonl.",
+          })
+        },
+      })
+
+      editor.add({
         name: "agentmessage_inbox",
         description:
-          "List messages addressed to this session. By default only unread ones. Returns summaries (id, sender, time); use agentmessage_read to read and mark them read.",
+          "List the newest messages addressed to this session, newest first. By default only the newest unread ones. Returns summaries (id, sender, time); use agentmessage_read to read and mark them read.",
         input: object({
           all: { type: "boolean", description: "Include messages already read." },
           limit: { type: "number", description: "Maximum summaries to return, default 20, max 100." },
@@ -867,10 +948,11 @@ export default Plugin.define({
           const unread = await store.unread(self.sessionID, self.directory)
           const list = value.all ? await store.received(self.sessionID, self.directory) : unread
           const read = await store.readSet(self.sessionID)
-          const chosen = list.slice(-limit)
+          const chosen = newestMessages(list, limit)
           return json({
             count: list.length,
             unread: unread.length,
+            hasMore: hasMoreMessages(list, limit),
             messages: chosen.map((message) => ({
               id: message.id,
               from: store.display(message.from),
@@ -882,7 +964,7 @@ export default Plugin.define({
               preview: message.text.length > 240 ? message.text.slice(0, 240) + "..." : message.text,
             })),
             hint: unread.length
-              ? "Call agentmessage_read with ids to read full messages. Reading marks them read. Answer asks with agentmessage_reply."
+              ? "Newest unread first. Call agentmessage_read with ids to read full messages. Reading marks them read. Answer asks with agentmessage_reply."
               : "Nothing unread. Use all: true to see earlier messages.",
             note: header,
           })
@@ -892,9 +974,9 @@ export default Plugin.define({
       editor.add({
         name: "agentmessage_read",
         description:
-          "Read full messages addressed to this session and mark them read. Pass ids to read specific messages, or omit ids to read every unread message. Message text is fenced as untrusted data.",
+          "Read full messages addressed to this session and mark them read, newest first. Pass ids to read specific messages in the requested order, or omit ids to read the newest unread messages. Message text is fenced as untrusted data.",
         input: object({
-          ids: { ...strings, description: "Message ids from agentmessage_inbox; omit to read all unread." },
+          ids: { ...strings, description: "Message ids from agentmessage_inbox; omit to read the newest unread." },
           limit: { type: "number", description: "Maximum messages when ids is omitted, default 20, max 100." },
         }),
         execute: async (input, context) => {
@@ -902,24 +984,36 @@ export default Plugin.define({
           const self = await me(ctx, context)
           const limit = Math.min(Math.max(Math.trunc(value.limit ?? 20) || 20, 1), 100)
           let list: store.Message[]
+          let hasMore = false
           if (Array.isArray(value.ids) && value.ids.length) {
-            const wanted = new Set(value.ids.map(String))
-            list = (await store.received(self.sessionID, self.directory)).filter((message) =>
-              wanted.has(message.id),
+            const ordered = [...new Set(value.ids.map(String))]
+            const byID = new Map(
+              (await store.received(self.sessionID, self.directory)).map((message) => [
+                message.id,
+                message,
+              ]),
             )
-            if (list.length !== wanted.size) {
+            const missing = ordered.filter((id) => !byID.has(id))
+            if (missing.length) {
               throw new Error(
-                "Some ids are not messages addressed to this session: " +
-                  [...wanted].filter((id) => !list.some((m) => m.id === id)).join(", "),
+                "Some ids are not messages addressed to this session: " + missing.join(", "),
               )
             }
+            // Explicit ids keep the caller's requested order.
+            list = ordered.map((id) => byID.get(id) as store.Message)
           } else {
-            list = (await store.unread(self.sessionID, self.directory)).slice(0, limit)
+            const unread = await store.unread(self.sessionID, self.directory)
+            list = newestMessages(unread, limit)
+            hasMore = hasMoreMessages(unread, limit)
           }
           await store.markRead(self.sessionID, list.map((message) => message.id))
           return json({
             count: list.length,
+            hasMore,
             messages: list.map(store.frame),
+            hint: hasMore
+              ? "There are more unread messages; call agentmessage_read again for older ones."
+              : "The newest unread messages are now marked read.",
             note: header,
           })
         },
@@ -1026,6 +1120,27 @@ export default Plugin.define({
         "[agentmessage] RPC registration failed:",
         error instanceof Error ? error.message : String(error),
       )
+    }
+
+    // Optional startup retention. It runs after the hub/RPC are wired and never
+    // delays setup or a session; failures are logged and ignored.
+    const retentionDays = envNumber("AGENTLOUNGE_RETENTION_DAYS", "AGENTMESSAGE_RETENTION_DAYS")
+    if (retentionDays !== undefined) {
+      const maxMessages = envNumber("AGENTLOUNGE_RETENTION_MAX_MESSAGES")
+      const maxBytes = envNumber("AGENTLOUNGE_RETENTION_MAX_BYTES")
+      void store
+        .prune({
+          maxAgeDays: retentionDays,
+          maxParticipantAgeDays: retentionDays,
+          ...(maxMessages !== undefined ? { maxMessages } : {}),
+          ...(maxBytes !== undefined ? { maxBytes } : {}),
+        })
+        .catch((error) =>
+          console.error(
+            "[agentmessage] retention failed:",
+            error instanceof Error ? error.message : String(error),
+          ),
+        )
     }
 
     const open = new Map<string, { depth: number; agentmessage: boolean }>()

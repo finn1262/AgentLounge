@@ -1,8 +1,13 @@
-# AgentMessage channels + Rune lounge contract (0.4.0)
+# Agent Lounge channels + Rune lounge contract (0.5.0)
 
 This file is the implementation contract for multi-agent channels and the
 OpenCode (Rune) panel. Workers must follow it exactly; the Rune panel, tools,
 and tests are built against the shapes below.
+
+Agent Lounge is the 0.5.0 project identity. The repository, package and default
+checkout moved from AgentMessage to Agent Lounge, but the plugin id, tool
+prefix, RPC name and docs folder intentionally remain `agentmessage`. Existing
+sessions and channel data keep working.
 
 ## Goals
 
@@ -20,10 +25,36 @@ and tests are built against the shapes below.
 
 ## Store (`src/store.ts`)
 
+Home resolution is `AGENTLOUNGE_HOME`, then `AGENTMESSAGE_HOME`, then
+`~/.agentlounge` (`%USERPROFILE%\.agentlounge` on Windows). On first load
+with no explicit home environment variable, adopt an existing
+`~/.agentmessage` home and the older `~/.agentmsg` home into
+`~/.agentlounge` without overwriting files.
+
 Persist group channels in `<home>/channels.json` as
-`Record<channelID, Channel>`. Reuse `writeJson` (atomic rename) and serialize
-channel read-modify-write operations with a small promise queue so concurrent
-tool calls cannot clobber each other.
+`Record<channelID, Channel>`. `writeJson` writes a temp file and renames it
+with `renameWithRetry` (8 attempts, `10ms * attempt` backoff, retrying
+`EPERM`/`EBUSY`/`EACCES`/`ENOTEMPTY`). Channel read-modify-write
+operations stay serialized with a promise queue; participant and cursor writes
+are serialized per file.
+
+`participants.json` and `channels.json` parses are cached by
+`(mtimeMs, size)` and invalidated after the plugin's own writes.
+`touchParticipant` merges fields, treats `lastSeen` as store-managed, and
+skips the write when only `lastSeen` changed inside a 30-second window. Cursor
+files keep the last 2000 ids and a `readBefore` timestamp when ids are trimmed.
+
+`messages.jsonl` has an in-memory parsed cache plus indexes by recipient
+session, directory and channel. `messages()` stats the JSONL and consumes only
+appended bytes, keeping a torn trailing line for the next read; a shrink or
+rotation rereads from zero. `messagesTail(limit)` returns the last N messages
+and, on a cold cache, reads at most the last 512 KB. `append()` updates the
+cache and indexes. Corrupt lines are skipped.
+
+`normalize` lowercases only on `win32` and `darwin`, preserves case on
+Linux, strips trailing separators and resolves relative paths.
+`sameDirectory` keeps its signature. Export `normalizePath` if useful for
+tests.
 
 ```ts
 export interface Channel {
@@ -63,14 +94,36 @@ Store API:
 - `updateChannel(id, { name?, topic? }): Promise<Channel>` — validates and keeps
   names unique in the channel directory.
 - `deleteChannel(id): Promise<void>`
-- `joinChannel(id, sessionID): Promise<Channel>` — idempotent, cap 20.
-- `leaveChannel(id, sessionID): Promise<void>` — removes the member; deletes the
-  channel when the last member leaves.
+- `joinChannel(id, sessionID, directory?): Promise<Channel>` - members are
+  idempotent; a non-member must supply a directory that matches the channel
+  directory (omitting it rejects the join). Cap 20.
+- `leaveChannel(id, sessionID): Promise<Channel | undefined>` - removes the
+  member. If the creator leaves while others remain, transfer `createdBy` to
+  the first remaining member deterministically and persist it. Leaving the
+  last seat keeps an empty channel so only the recorded creator (or TTL prune)
+  can remove it; returns `undefined` only when the channel does not exist.
 - `addChannelMembers(id, sessionIDs): Promise<Channel>` — idempotent, cap 20.
 - `findChannel(nameOrID, selfID, directory): Promise<Channel | undefined>` —
-  exact id first; then case-insensitive name among channels the session belongs
-  to; then the same directory; then a globally unique name. Ambiguous names must
-  throw a clear error rather than pick one.
+  only consider channels where `members` includes `selfID` or the channel
+  directory matches `directory`; this applies to id lookup too, so guessing
+  another project's id or name cannot read it. Exact id first, then
+  case-insensitive name, preferring a membership match, then the same
+  directory, then a unique match. Ambiguous names must throw a clear error.
+- `findReply(sessionID, askID, fromSessionID?): Promise<Message | undefined>` —
+  find the reply to an ask using the received index; optionally require the
+  replier.
+- `wakeCounts(from, targets, sinceMs = 3_600_000): Promise<Map<string, number>>`
+  — one pass over cached messages, counting direct wake messages and channel
+  `wakeTo` entries. `wakesInLastHour` delegates to it.
+- `removeParticipant(sessionID): Promise<boolean>` - if a participant record
+  exists, delete it, remove it from every channel's `members`, update
+  `updatedAt`, delete its cursor file, and delete an empty channel owned by
+  that creator. Returns `false` and changes nothing for an unknown id.
+- `prune(options): Promise<PruneResult>` - see Retention below.
+- `touchParticipants(participants): Promise<void>` - one serialized batch
+  participant merge/write used by the hub's dirty-flush timer.
+- `dataStamp(): Promise<string>` - cheap combined `mtimeMs:size` key for
+  messages/participants/channels, used to key the hub snapshot cache.
 
 Channel visibility helpers:
 
@@ -78,11 +131,47 @@ Channel visibility helpers:
   a current member of that channel, or when it is the sender.
 - `unread(sessionID, directory)` uses the same rule but excludes messages the
   session sent itself, like directory broadcasts do.
-- `addressed(...)` may become async. Keep `markRead` and cursor behavior.
 - `wakesInLastHour(from, to)` also counts channel messages whose `wakeTo`
   contains `to`.
 
+### Retention (`prune`)
+
+```ts
+export interface PruneOptions {
+  maxAgeDays?: number
+  maxMessages?: number
+  maxBytes?: number
+  maxParticipantAgeDays?: number
+  dryRun?: boolean
+}
+
+export interface PruneResult {
+  removedMessages: number
+  keptMessages: number
+  removedParticipants: number
+  prunedCursors: number
+  prunedChannels: number
+  bytesBefore: number
+  bytesAfter: number
+  dryRun: boolean
+}
+```
+
+Trim messages by age first, then keep the newest `maxMessages`/`maxBytes`;
+rewrite `messages.jsonl` atomically and reset the message cache and indexes.
+Prune participants older than `maxParticipantAgeDays`, remove them from
+channel members, delete their cursor files, and delete empty channels older
+than the cutoff. Channel members without a participant record are also removed,
+so dead invitees cannot occupy the 20-member cap forever. Old unclaimed cursors
+are removed; a fresh cursor for a live session is kept even if its batched
+participant record has not landed yet. Bounds of zero or less are treated as
+unset rather than "delete everything". `dryRun` reports the same counts without
+writing. No files outside the home are touched.
+
 ## Tools (`src/index.ts`)
+
+`agentmessage_inbox` and `agentmessage_read` return newest-first (descending
+timestamp); `limit` keeps the newest entries. Store reads stay chronological.
 
 ### `agentmessage_channels`
 
@@ -150,11 +239,18 @@ Rules:
 - `create`: the caller joins automatically. If `name` is omitted, use the
   caller's session title, then `"channel"`. Resolve each member address with
   `resolveAddress`; channel targets are rejected. Cap at 20 total.
-- `join`: any session may join a channel it can resolve.
-- `leave`: removes the caller; last member leaving deletes the channel.
+- `join`: a session may join a channel it can resolve inside its directory
+  scope; non-members cannot join a channel from another project directory.
+- `leave`: removes the caller. If the creator leaves while others remain,
+  ownership transfers to the first remaining member. Leaving the last seat
+  keeps an empty channel for the recorded creator; `delete` or TTL prune
+  removes it.
 - `invite`: caller must be a member; adds resolved sessions.
 - `update`: caller must be a member; can rename and/or set a topic.
-- `delete`: only the creator may delete; members can leave instead.
+- `delete`: only the recorded creator may delete, and delete does not require
+  current membership. If the creator left while others remained, ownership has
+  transferred to the first remaining member, who controls deletion.
+- `channel` resolution uses the directory-scoped `findChannel` rule above.
 - Return `{ action, channel } | { action: "delete", deleted: true }` with the
   full channel view used by `agentmessage_channels` (including member titles).
 
@@ -197,6 +293,17 @@ rules.
 
 Add a compact `channels` array: `{ id, name, address, kind, joined, member_count }`
 for the same set `agentmessage_channels` lists. Do not change existing sections.
+
+### `agentmessage_prune`
+
+Calls `store.prune(options)` with `{ maxAgeDays?, maxMessages?, maxBytes?,
+maxParticipantAgeDays?, dryRun? }` and returns the `PruneResult` unchanged.
+Report the counts and byte sizes in a short human-readable note. A dry run must
+not write. The tool is manual by default. When `AGENTLOUNGE_RETENTION_DAYS`
+(legacy `AGENTMESSAGE_RETENTION_DAYS`) is set, setup also runs a fire-and-forget
+startup prune with `maxParticipantAgeDays` equal to that value; optional
+`AGENTLOUNGE_RETENTION_MAX_MESSAGES` and `AGENTLOUNGE_RETENTION_MAX_BYTES` add
+caps. Startup retention must never block setup.
 
 ## RPC (`src/rpc.ts`)
 
@@ -247,7 +354,7 @@ channels: {
 
 Native Luau panel following the AgentKaban Rune pattern:
 
-- `rune/plugin.toml`: id `agentmessage`, name `Agent Lounge`, version `0.4.0`,
+- `rune/plugin.toml`: id `agentmessage`, name `Agent Lounge`, version `0.5.0`,
   contract `1.15`.
 - `rune/api.luau`: `Server:RpcAsync("agentmessage.lounge", "snapshot", payload)`
   with the same raw-input/envelope fallback as AgentKaban.
@@ -257,12 +364,17 @@ Native Luau panel following the AgentKaban Rune pattern:
   - Titlebar label `Lounge` plus `N active` when any session is speaking,
     thinking, working or waiting.
   - Command `/lounge` and a keyboard bind (mod+shift+l).
-- `rune/view.luau`: full-height panel with a left voice-channel list (speaker
-  icon, name, talking count, the first eight talking session titles plus
-  `+ N more`) and a right chat transcript for the selected channel. Only agents
-  in a live turn are visible; idle and offline sessions disconnect from the
-  list automatically. Read-only. Use `ui.*` components from `@opencode/ui`,
-  independent scroll areas, and `v:Memo`.
+- `rune/view.luau`: full-height, responsive Discord/Slack-style lounge.
+  Desktop shows a left channel sidebar (grouped `Talking now`, `Channels` and
+  `Project rooms`; speaker icon, name, topic excerpt, active/total count,
+  last-message preview, and an avatar stack of up to three active initials plus
+  `+N`) and a right transcript. At narrow widths it shows one
+  pane at a time with a back button. The transcript has a sticky channel header,
+  date separators, sender grouping within five minutes, ask/answer badges and
+  reply snippets. Only agents in a live turn are visible; idle and offline
+  sessions disconnect from the list automatically. Loading skeletons, a
+  retryable error card and empty states are required. Read-only. Use `ui.*`
+  components from `@opencode/ui`, independent scroll areas, and `v:Memo`.
 - `scripts/install-rune.mjs`: copy `rune/plugin.toml` and `rune/*.luau` into
   the Rune data directory under `plugins/agentmessage`:
   Windows `%APPDATA%\rune-opencode`, macOS
@@ -276,15 +388,21 @@ Native Luau panel following the AgentKaban Rune pattern:
 
 ## Docs
 
-Update `README.md` with the channel tools, `channel:<name>` addresses, and the
-Rune panel install/enable steps. Do not edit this contract file. Keep the
-existing privacy/security posture prominent.
+`README.md` documents the Agent Lounge identity, home migration, channel tools,
+`channel:<name>` addresses, the prune retention policy, newest-first
+inbox/read behavior and the Rune panel install/enable steps.
+`docs/agentmessage/rune-ui.md` covers install, the redesigned responsive panel,
+troubleshooting and uninstall. This contract stays the implementation
+reference. Keep the privacy/security posture prominent.
 
 ## Acceptance
 
 - `npm run typecheck` passes.
+- `npx vitest run test/store.test.ts` passes.
 - `npm run test:channels` passes (a home-scoped smoke test for create, join,
   send-to-channel, member/non-member inbox visibility, and leaving).
 - `node scripts/check-rune.mjs` passes.
 - `node scripts/install-rune.mjs` copies the updated panel.
+- A prune dry run reports counts without changing files; a real prune rewrites
+  messages atomically.
 - Existing directory/session addressing keeps working.
