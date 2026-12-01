@@ -4,3 +4,4 @@ node_modules/
 .worktrees/
 test/.tmp/
 coverage/
+out/
