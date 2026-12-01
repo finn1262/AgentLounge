@@ -86,13 +86,22 @@ const REFRESH_MS = 15_000
 const SPEAKING_MS = 1_500
 const THINKING_MS = 4_000
 const NEW_SESSION_GRACE_MS = 30_000
+const PARTICIPANT_FLUSH_MS = 5_000
+const SNAPSHOT_CACHE_MS = 1_000
 
 export async function createHub(ctx: Plugin.Context): Promise<Hub> {
   const sessions = new Map<string, Tracked>()
   const activities = new Map<string, ActivityRecord>()
   const statuses = new Map<string, SessionStatus>()
   const tools = new Map<string, string>()
-  let writes: Promise<void> = Promise.resolve()
+  // Participant presence is coalesced per session and flushed in batches.
+  const dirty = new Map<string, store.Participant>()
+  // Sessions that disappeared must never be written back by a queued flush.
+  const removed = new Set<string>()
+  let flushing: Promise<void> = Promise.resolve()
+  let stateVersion = 0
+  let snapshotCache: { key: string; at: number; value: HubSnapshot } | undefined
+  let stopped = false
 
   function apply(id: string, patch: Patch): Tracked {
     const existing = sessions.get(id)
@@ -105,11 +114,13 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       ;(next as unknown as Record<string, unknown>)[key as string] = value
     }
     sessions.set(id, next)
+    stateVersion += 1
     return next
   }
 
   function upsertInfo(info: SessionInfo): Tracked {
     const id = String(info.id)
+    removed.delete(id)
     const tracked = apply(id, {
       info,
       parentID: info.parentID ? String(info.parentID) : undefined,
@@ -118,13 +129,26 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       agent: info.agent ? String(info.agent) : undefined,
       directory: info.location?.directory || undefined,
     })
-    statuses.set(id, statusOf(info) === "working" ? "working" : "idle")
+    setStatus(id, statusOf(info) === "working" ? "working" : "idle")
     return tracked
   }
 
-  // Serialize participant writes so bursts (seed, refresh) cannot clobber each other's read-modify-write.
-  function remember(tracked: Tracked): Promise<void> {
-    const participant: store.Participant = {
+  function setStatus(id: string, status: SessionStatus) {
+    if (statuses.get(id) === status) return
+    statuses.set(id, status)
+    stateVersion += 1
+  }
+
+  function setTool(id: string, tool?: string) {
+    if (tools.get(id) === tool) return
+    if (tool) tools.set(id, tool)
+    else tools.delete(id)
+    stateVersion += 1
+  }
+
+  function remember(tracked: Tracked) {
+    if (stopped || removed.has(tracked.id)) return
+    dirty.set(tracked.id, {
       sessionID: tracked.id,
       directory: tracked.directory || ctx.location.directory,
       lastSeen: Date.now(),
@@ -132,20 +156,42 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       ...(tracked.agent ? { agent: tracked.agent } : {}),
       ...(tracked.parentID ? { parentID: tracked.parentID } : {}),
       ...(tracked.projectID ? { projectID: tracked.projectID } : {}),
+    })
+  }
+
+  function flushDirty(): Promise<void> {
+    if (!dirty.size) return flushing
+    const batch = [...dirty.values()]
+    dirty.clear()
+    flushing = flushing
+      .then(async () => {
+        const live = batch.filter((participant) => !removed.has(participant.sessionID))
+        if (live.length) await store.touchParticipants(live)
+      })
+      .catch(() => {})
+    return flushing
+  }
+
+  function hasStaleDirty(now: number): boolean {
+    for (const participant of dirty.values()) {
+      if (now - participant.lastSeen >= SNAPSHOT_CACHE_MS) return true
     }
-    writes = writes.then(() => store.touchParticipant(participant)).catch(() => {})
-    return writes
+    return false
   }
 
   function mark(id: string, state: Activity) {
     activities.set(id, { state, at: Date.now() })
+    stateVersion += 1
   }
 
   function forget(id: string) {
     sessions.delete(id)
     activities.delete(id)
     statuses.delete(id)
-    tools.delete(id)
+    setTool(id)
+    dirty.delete(id)
+    removed.add(id)
+    stateVersion += 1
   }
 
   function resolve(id: string, status: SessionStatus): { activity: Activity; tool?: string } {
@@ -179,14 +225,14 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
             title: participant.title,
             agent: participant.agent,
           })
-          statuses.set(participant.sessionID, "idle")
+          setStatus(participant.sessionID, "idle")
         }
       } catch {
         // No stored participants either: the hub simply starts empty.
       }
       return
     }
-    for (const info of infos) await remember(upsertInfo(info))
+    for (const info of infos) remember(upsertInfo(info))
   }
 
   async function refresh() {
@@ -200,13 +246,14 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
     for (const info of infos) {
       const tracked = upsertInfo(info)
       live.add(tracked.id)
-      void remember(tracked)
+      remember(tracked)
     }
     const now = Date.now()
     for (const [id, tracked] of [...sessions]) {
       if (live.has(id)) continue
       if (now - tracked.createdAt < NEW_SESSION_GRACE_MS) continue
       forget(id)
+      void store.removeParticipant(id).catch(() => undefined)
     }
   }
 
@@ -227,16 +274,16 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
           agent: data.agent ? String(data.agent) : undefined,
           directory: typeof directory === "string" && directory ? directory : undefined,
         })
-        statuses.set(id, "idle")
+        setStatus(id, "idle")
         mark(id, "idle")
-        void remember(tracked)
+        remember(tracked)
         break
       }
       case "session.renamed": {
         const tracked = apply(id, {
           title: typeof data.title === "string" ? data.title.trim() || undefined : undefined,
         })
-        void remember(tracked)
+        remember(tracked)
         break
       }
       case "session.moved": {
@@ -244,80 +291,79 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
           projectID: data.projectID ? String(data.projectID) : undefined,
           directory: typeof directory === "string" && directory ? directory : undefined,
         })
-        void remember(tracked)
+        remember(tracked)
         break
       }
       case "session.archived":
       case "session.deleted": {
-        const tracked = sessions.get(id)
         forget(id)
-        if (tracked) void remember(tracked)
+        void store.removeParticipant(id).catch(() => undefined)
         break
       }
       case "session.status": {
         const type = data.status?.type
         const working = type === "busy" || type === "retry"
-        statuses.set(id, working ? "working" : "idle")
+        setStatus(id, working ? "working" : "idle")
         mark(id, working ? "working" : "idle")
-        if (!working) tools.delete(id)
+        if (!working) setTool(id)
         break
       }
       case "session.execution.started": {
-        statuses.set(id, "working")
+        setStatus(id, "working")
         mark(id, "working")
         break
       }
       case "session.execution.succeeded":
       case "session.execution.failed":
       case "session.execution.interrupted": {
-        statuses.set(id, "idle")
+        setStatus(id, "idle")
         mark(id, "idle")
-        tools.delete(id)
+        setTool(id)
         break
       }
       case "session.text.delta": {
-        statuses.set(id, "working")
+        setStatus(id, "working")
         mark(id, "speaking")
         break
       }
       case "session.reasoning.delta": {
-        statuses.set(id, "working")
+        setStatus(id, "working")
         mark(id, "thinking")
         break
       }
       case "session.tool.input.started": {
-        statuses.set(id, "working")
+        setStatus(id, "working")
         mark(id, "working")
-        if (typeof data.name === "string" && data.name) tools.set(id, data.name)
+        if (typeof data.name === "string" && data.name) setTool(id, data.name)
         break
       }
       case "session.tool.called":
       case "session.tool.progress":
       case "session.tool.success":
       case "session.tool.failed": {
-        statuses.set(id, "working")
+        setStatus(id, "working")
         mark(id, "working")
         break
       }
       case "session.step.started": {
-        statuses.set(id, "working")
+        setStatus(id, "working")
         mark(id, "thinking")
         break
       }
       case "permission.asked": {
-        statuses.set(id, "working")
+        setStatus(id, "working")
         mark(id, "waiting")
         break
       }
       case "permission.replied": {
-        statuses.set(id, "working")
+        setStatus(id, "working")
         mark(id, "working")
         break
       }
       case "session.idle": {
-        statuses.set(id, "idle")
+        setStatus(id, "idle")
         mark(id, "idle")
-        tools.delete(id)
+        setTool(id)
         break
       }
       default:
@@ -326,8 +372,15 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
   }
 
   async function snapshot(): Promise<HubSnapshot> {
+    const started = Date.now()
+    if (hasStaleDirty(started)) await flushDirty()
+    const stamp = await store.dataStamp().catch(() => "")
+    const key = stamp + "|" + stateVersion
+    if (snapshotCache && snapshotCache.key === key && started - snapshotCache.at < SNAPSHOT_CACHE_MS) {
+      return snapshotCache.value
+    }
     const [messages, participants, groupChannels] = await Promise.all([
-      store.messages().catch(() => [] as store.Message[]),
+      store.messagesTail(MESSAGE_LIMIT + 100).catch(() => [] as store.Message[]),
       store.participants().catch(() => [] as store.Participant[]),
       store.channels().catch(() => [] as store.Channel[]),
     ])
@@ -466,7 +519,9 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       asks.push(ask)
     }
 
-    return { ts: Date.now(), rooms, channels, sessions: rows, messages: mapped, asks }
+    const value: HubSnapshot = { ts: Date.now(), rooms, channels, sessions: rows, messages: mapped, asks }
+    snapshotCache = { key, at: Date.now(), value }
+    return value
   }
 
   await seed()
@@ -491,7 +546,11 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
   }, REFRESH_MS)
   timer.unref()
 
-  let stopped = false
+  const flushTimer = setInterval(() => {
+    void flushDirty()
+  }, PARTICIPANT_FLUSH_MS)
+  flushTimer.unref()
+
   return {
     snapshot,
     async stop() {
@@ -499,10 +558,14 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
       stopped = true
       controller.abort()
       clearInterval(timer)
+      clearInterval(flushTimer)
+      await flushDirty()
+      snapshotCache = undefined
       sessions.clear()
       activities.clear()
       statuses.clear()
       tools.clear()
+      dirty.clear()
     },
   }
 }
