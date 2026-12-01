@@ -81,9 +81,9 @@ async function main() {
   check("the sender sees their own channel message in received", has(await store.received(alice.sessionID, repo), first.id))
   check("the sender does not see their own channel message in unread", !has(await store.unread(alice.sessionID, repo), first.id))
 
-  const joined = await store.joinChannel(channel.id, carol.sessionID)
+  const joined = await store.joinChannel(channel.id, carol.sessionID, repo)
   check("join adds the member", joined.members.includes(carol.sessionID))
-  const joinedAgain = await store.joinChannel(channel.id, carol.sessionID)
+  const joinedAgain = await store.joinChannel(channel.id, carol.sessionID, repo)
   check("join is idempotent", joinedAgain.members.filter((id) => id === carol.sessionID).length === 1)
   check("join exposes earlier channel messages to the new member", has(await store.unread(carol.sessionID, repo), first.id))
 

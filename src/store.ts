@@ -424,7 +424,7 @@ export async function joinChannel(
     if (!entry) throw new Error("No channel " + String(id) + ".")
     // Existing members can always re-join, even when called from another checkout.
     if (entry.members.includes(sessionID)) return cloneChannel(entry)
-    if (directory !== undefined && normalize(directory) !== normalize(entry.directory)) {
+    if (!directory || normalize(directory) !== normalize(entry.directory)) {
       throw new Error(
         'Channel "' +
           entry.name +

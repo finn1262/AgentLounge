@@ -94,9 +94,9 @@ Store API:
 - `updateChannel(id, { name?, topic? }): Promise<Channel>` — validates and keeps
   names unique in the channel directory.
 - `deleteChannel(id): Promise<void>`
-- `joinChannel(id, sessionID, directory?): Promise<Channel>` — members are
-  idempotent; a non-member may join only when the channel directory matches the
-  supplied directory. Cap 20.
+- `joinChannel(id, sessionID, directory?): Promise<Channel>` - members are
+  idempotent; a non-member must supply a directory that matches the channel
+  directory (omitting it rejects the join). Cap 20.
 - `leaveChannel(id, sessionID): Promise<Channel | undefined>` - removes the
   member. If the creator leaves while others remain, transfer `createdBy` to
   the first remaining member deterministically and persist it. Leaving the

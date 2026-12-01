@@ -184,8 +184,9 @@ describe("channel scope", () => {
     expect(joined.members).toContain("outsider")
     const rejoin = await store.joinChannel(channel.id, "owner", dirA)
     expect(rejoin.members).toEqual(["owner", "outsider"])
-    const legacy = await store.joinChannel(channel.id, "legacy")
+    const legacy = await store.joinChannel(channel.id, "legacy", dirB)
     expect(legacy.members).toContain("legacy")
+    await expect(store.joinChannel(channel.id, "no-directory")).rejects.toThrow(/belongs to/)
   })
 
   it("transfers ownership on leave and keeps the last-member channel for its owner", async () => {
