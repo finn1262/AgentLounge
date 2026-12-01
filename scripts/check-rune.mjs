@@ -150,9 +150,10 @@ check(install.includes("never edits the global OpenCode config"), "installer avo
 const preview = read("scripts/preview-rune-panel.mjs") ?? ""
 check(preview.includes("out/rune-panel-split.png"), "preview writes the split screenshot")
 check(preview.includes("out/rune-panel-stacked.png"), "preview writes the stacked screenshot")
-check(preview.includes("rune-panel-split.json") && preview.includes("rune-panel-stacked.json"), "preview writes element trees")
-check(preview.includes("width: 900") && preview.includes("width: 700"), "preview covers a 900px panel and a ~620px narrow panel")
+check(preview.includes('"rune-panel-" + name + ".json"'), "preview writes element trees")
+check(preview.includes("width: 900") && preview.includes("width: 620"), "preview covers 900px and 620px panels")
 check(preview.includes("Agent Lounge") && preview.includes("release-crew") && preview.includes("Jump to latest"), "preview asserts the new UI markers")
+check(preview.includes("stacked-chat") && preview.includes("back-to-channels"), "preview covers the narrow transcript with back action")
 check(preview.includes("OPENCODE_DESKTOP") && preview.includes("--plugin-dir") && preview.includes("--scene"), "preview uses the headless Rune desktop")
 
 const fixture = read("scripts/rune-preview/data.luau") ?? ""

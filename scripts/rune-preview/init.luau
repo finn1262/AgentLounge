@@ -265,8 +265,11 @@ return plugin.defineWindow(function(ctx)
             }
         end,
         run = function()
-            Layout:ResizeSide(width)
             Layout:OpenPanel("main")
+            Layout:ResizeSide(width)
+            task.delay(0.15, function()
+                Layout:ResizeSide(width)
+            end)
         end,
     })
 

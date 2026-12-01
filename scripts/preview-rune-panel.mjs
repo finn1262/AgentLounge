@@ -6,10 +6,10 @@
  * scripts/rune-preview into a temporary Rune plugin, opens the panel in the
  * session scene, and writes:
  *
- *   out/rune-panel-split.png     900px panel with sidebar + transcript
- *   out/rune-panel-stacked.png   620px panel with the one-pane channel list
- *   out/rune-panel-split.json    the matching element tree
- *   out/rune-panel-stacked.json  the matching element tree
+ *   out/rune-panel-split.png        900px panel with sidebar + transcript
+ *   out/rune-panel-stacked.png      620px panel with the one-pane channel list
+ *   out/rune-panel-stacked-chat.png 620px panel with the one-pane transcript
+ *   out/rune-panel-*.json           the matching element trees
  *
  * No OpenCode server is needed. The preview plugin supplies its own env from
  * a fixture shaped like HubSnapshot (sessions, group channels, project room,
@@ -105,22 +105,19 @@ try {
     ].join("\n"),
     "utf8",
   )
-  writeFileSync(
-    scriptPath,
-    JSON.stringify({
-      events: [
-        { t: 0.5, type: "tap", key: "plugin-titlebar-agentmessage-preview.summary" },
-        { t: 2.5, type: "mark", name: "end" },
-      ],
-    }),
-    "utf8",
-  )
+  const writeScript = (openChannel) => {
+    const events = [{ t: 0.5, type: "tap", key: "plugin-titlebar-agentmessage-preview.summary" }]
+    if (openChannel) events.push({ t: 1.0, type: "tap", key: "chan_release" })
+    events.push({ t: 2.5, type: "mark", name: "end" })
+    writeFileSync(scriptPath, JSON.stringify({ events }), "utf8")
+  }
 
   const expectInTree = (text, name, needle) => {
     if (!text.includes(needle)) fail(name + ": tree does not contain " + JSON.stringify(needle))
   }
 
-  const run = ({ name, width, size }) => {
+  const run = ({ name, width, size, openChannel = false }) => {
+    writeScript(openChannel)
     const source = dataTemplate.replace(WIDTH_PLACEHOLDER, "local previewWidth = " + width)
     writeFileSync(join(pluginDir, "data.luau"), source, "utf8")
 
@@ -158,23 +155,40 @@ try {
     if (!existsSync(tree)) fail(name + ": no tree at " + tree)
 
     const text = readFileSync(tree, "utf8")
-    for (const needle of [
-      "Agent Lounge",
-      "Talking now",
-      "Channels",
-      "Project rooms",
-      "release-crew",
-      "design-crit",
-      "bug-bash",
-      "AgentMessage",
-      "agentmessage-site",
-      "release-crew",
-      "Ship the 0.5 lounge redesign",
-    ]) {
-      expectInTree(text, name, needle)
+    if (name !== "stacked-chat") {
+      for (const needle of [
+        "Agent Lounge",
+        "Talking now",
+        "Channels",
+        "Project rooms",
+        "release-crew",
+        "design-crit",
+        "bug-bash",
+        "AgentMessage",
+        "agentmessage-site",
+        "release-crew",
+        "Ship the 0.5 lounge redesign",
+      ]) {
+        expectInTree(text, name, needle)
+      }
     }
 
-    if (name === "split") {
+    if (name === "stacked-chat") {
+      for (const needle of [
+        "back-to-channels",
+        "channel-header",
+        "lounge-transcript",
+        "transcript-footer",
+        "Jump to latest",
+        "Today",
+        "Yesterday",
+        "release-crew",
+      ]) {
+        expectInTree(text, name, needle)
+      }
+      if (text.includes('"key": "lounge-sidebar"')) fail(name + ": sidebar rendered beside the transcript at the narrow width")
+      if (text.includes('"key": "split-body"')) fail(name + ": split body rendered at the narrow width")
+    } else if (name === "split") {
       for (const needle of [
         "split-body",
         "sidebar-pane",
@@ -217,7 +231,7 @@ try {
     if (name === "split" && (actualWidth < 840 || actualWidth > 1020)) {
       fail(name + ": side panel is " + actualWidth + "px, expected about 900px")
     }
-    if (name === "stacked" && (actualWidth < 600 || actualWidth > 660)) {
+    if ((name === "stacked" || name === "stacked-chat") && (actualWidth < 600 || actualWidth > 660)) {
       fail(name + ": side panel is " + actualWidth + "px, expected about 620px")
     }
     console.log(name + ": " + actualWidth + "px panel, " + png + " (" + Math.round(bytes / 1024) + " KB)")
@@ -225,7 +239,8 @@ try {
   }
 
   run({ name: "split", width: 900, size: "1424x900" })
-  run({ name: "stacked", width: 700, size: "1200x900" })
+  run({ name: "stacked", width: 620, size: "1200x900" })
+  run({ name: "stacked-chat", width: 620, size: "1200x900", openChannel: true })
 } finally {
   cleanup()
 }
