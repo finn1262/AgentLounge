@@ -19,7 +19,7 @@ Inspired by the shape of [`@joe-broadhead/opencode-messaging`](https://www.npmjs
 | `agentmessage_inbox` | Newest-first unread summaries (id, sender, time, 240-char preview). `all: true` includes read mail. |
 | `agentmessage_read` | Newest-first full messages, fenced as untrusted data, marked read. Pass ids or omit to read the newest unread (up to `limit`). |
 | `agentmessage_reply` | Answer a message by id; a reply to a channel message stays in that channel. Keeps the `reply-to` link. |
-| `agentmessage_prune` | Trim old messages and participants, drop cursors for forgotten sessions, delete old empty channels, and report what changed. Supports `dryRun`. |
+| `agentmessage_prune` | Trim old messages and participants, drop cursors for forgotten sessions, delete old empty channels, and report what changed. Supports `dry_run`. |
 
 `agentmessage_inbox` and `agentmessage_read` return the newest message first. `limit` keeps the newest entries, and `agentmessage_read` still marks whatever it returns as read.
 
