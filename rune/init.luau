@@ -27,6 +27,7 @@ return plugin.defineWindow(function(ctx)
         lastUpdated = nil :: number?,
         query = search:Text(),
         narrowChat = false,
+        jumpSeq = 0,
     }
 
     search.Changed:Connect(function(value)
@@ -464,6 +465,11 @@ return plugin.defineWindow(function(ctx)
         lastUpdated = function() return state.lastUpdated end,
         connection = connection,
         narrowChat = function() return state.narrowChat end,
+        jumpSeq = function() return state.jumpSeq end,
+        jumpToLatest = function()
+            state.jumpSeq += 1
+            changed:Fire()
+        end,
         backToList = function()
             if not state.narrowChat then return end
             state.narrowChat = false
