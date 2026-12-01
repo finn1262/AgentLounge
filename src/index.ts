@@ -4,7 +4,7 @@ import * as store from "./store"
 import { createHub, type Hub, type HubSnapshot } from "./hub"
 import { loungeRpc } from "./rpc"
 import { hasMore as hasMoreMessages, newestMessages } from "./select"
-import { listSessions, peers, resolveAddress, statusOf, type Target } from "./peers"
+import { listSessions, peers, resolveAddress, statusOf, type SessionInfo, type Target } from "./peers"
 
 type Json = Record<string, unknown>
 
@@ -221,12 +221,26 @@ async function requireChannel(
 }
 
 // Member addresses may expand to several sessions; #<folder> expands to the live sessions there.
+function participantFromInfo(info: SessionInfo, fallbackDirectory: string): store.Participant {
+  return {
+    sessionID: String(info.id),
+    directory: info.location?.directory ?? fallbackDirectory,
+    lastSeen: Date.now(),
+    ...(info.title ? { title: info.title } : {}),
+    ...(info.agent ? { agent: String(info.agent) } : {}),
+    ...(info.parentID ? { parentID: String(info.parentID) } : {}),
+    ...(info.projectID ? { projectID: String(info.projectID) } : {}),
+  }
+}
+
+// Member addresses may expand to several sessions; #<folder> expands to the live sessions there.
 async function resolveMemberIDs(
   ctx: Plugin.Context,
   self: store.Participant,
   members: readonly string[] | undefined,
 ): Promise<string[]> {
   const out: string[] = []
+  const infos: SessionInfo[] = []
   for (const raw of members ?? []) {
     const target = await resolveAddress(ctx, self.sessionID, String(raw ?? ""))
     if (target.kind === "channel") {
@@ -238,12 +252,22 @@ async function resolveMemberIDs(
     }
     if (target.kind === "many") {
       out.push(...target.infos.map((info) => String(info.id)))
+      infos.push(...target.infos)
     } else if (target.kind === "session") {
       out.push(String(target.info.id))
+      infos.push(target.info)
     } else {
       const sessions = await listSessions(ctx, { directory: target.directory })
       out.push(...sessions.map((info) => String(info.id)))
+      infos.push(...sessions)
     }
+  }
+  // Channel membership must imply a participant record, otherwise a dead
+  // invitee can occupy a seat forever and prune cannot identify it.
+  if (infos.length) {
+    await store.touchParticipants(
+      infos.map((info) => participantFromInfo(info, self.directory)),
+    )
   }
   return [...new Set(out)]
 }
@@ -496,7 +520,8 @@ function envNumber(primary: string, legacy?: string): number | undefined {
     const raw = process.env[name]?.trim()
     if (!raw) continue
     const value = Number(raw)
-    if (Number.isFinite(value)) return Math.max(0, value)
+    // Zero/negative retention would wipe the store; treat it as unset.
+    if (Number.isFinite(value) && value > 0) return value
   }
   return undefined
 }
@@ -607,8 +632,9 @@ export default Plugin.define({
           if (action === "leave") {
             const channel = await requireChannel(ctx, self, value.channel)
             const remaining = await store.leaveChannel(channel.id, self.sessionID)
-            // Last member out deletes the channel, leaving no channel view to return.
-            if (!remaining) return json({ action: "delete", deleted: true })
+            // Leaving keeps an empty channel for the creator; only a concurrent
+            // delete can make the returned channel disappear.
+            if (!remaining) throw new Error('Channel "' + channel.name + '" no longer exists.')
             return json({ action: "leave", channel: await channelView(ctx, self, remaining) })
           }
           if (action === "invite") {

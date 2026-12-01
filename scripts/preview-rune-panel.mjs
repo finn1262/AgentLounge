@@ -2,7 +2,7 @@
 /**
  * Headless preview harness for the Agent Lounge Rune panel.
  *
- * Copies rune/view.luau and the AgentMessage snapshot fixture in
+ * Copies rune/view.luau and the Agent Lounge snapshot fixture in
  * scripts/rune-preview into a temporary Rune plugin, opens the panel in the
  * session scene, and writes:
  *
@@ -62,7 +62,7 @@ if (!desktop) {
 }
 
 mkdirSync(outDir, { recursive: true })
-const pluginDir = mkdtempSync(join(tmpdir(), "agentmessage-preview-"))
+const pluginDir = mkdtempSync(join(tmpdir(), "agentlounge-preview-"))
 const scriptPath = join(pluginDir, "open.json")
 const appData = join(pluginDir, "appdata")
 mkdirSync(appData, { recursive: true })
@@ -96,7 +96,7 @@ try {
   writeFileSync(
     join(pluginDir, "plugin.toml"),
     [
-      'id = "agentmessage-preview"',
+      'id = "agentlounge-preview"',
       'name = "Agent Lounge preview"',
       'version = "0.5.0"',
       'contract = "1.15"',
@@ -106,7 +106,7 @@ try {
     "utf8",
   )
   const writeScript = (openChannel) => {
-    const events = [{ t: 0.5, type: "tap", key: "plugin-titlebar-agentmessage-preview.summary" }]
+    const events = [{ t: 0.5, type: "tap", key: "plugin-titlebar-agentlounge-preview.summary" }]
     if (openChannel) events.push({ t: 1.0, type: "tap", key: "chan_release" })
     events.push({ t: 2.5, type: "mark", name: "end" })
     writeFileSync(scriptPath, JSON.stringify({ events }), "utf8")
@@ -164,8 +164,8 @@ try {
         "release-crew",
         "design-crit",
         "bug-bash",
-        "AgentMessage",
-        "agentmessage-site",
+        "AgentLounge",
+        "agentlounge-site",
         "release-crew",
         "Ship the 0.5 lounge redesign",
       ]) {
@@ -217,7 +217,7 @@ try {
         "sidebar-scroll",
         "chan_release",
         "chan_design",
-        "room:agentmessage",
+        "room:agentlounge",
       ]) {
         expectInTree(text, name, needle)
       }

@@ -160,7 +160,7 @@ const fixture = read("scripts/rune-preview/data.luau") ?? ""
 check(fixture.includes("sessions") && fixture.includes("channels") && fixture.includes("messages") && fixture.includes("asks"), "fixture has a lounge snapshot")
 check(fixture.includes('kind = "room"') && fixture.includes('kind = "group"'), "fixture has group channels and a project room")
 check(fixture.includes('kind = "ask"') && fixture.includes('kind = "answer"'), "fixture has asks and answers")
-check(fixture.includes("release-crew") && fixture.includes("AgentMessage"), "fixture names the preview channels")
+check(fixture.includes("release-crew") && fixture.includes("AgentLounge"), "fixture names the preview channels")
 
 const gitignore = read(".gitignore") ?? ""
 check(/(^|\n)out\/\s*(\n|$)/.test(gitignore), ".gitignore ignores out/")

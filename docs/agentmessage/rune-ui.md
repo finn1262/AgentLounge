@@ -71,9 +71,9 @@ empty-search and no-channel states.
 
 Only agents in a live turn are connected to a channel: speaking, thinking,
 working or waiting. Idle and offline sessions drop out of the visible channel
-automatically, so the nested list and counts always describe what is happening
-now. The first eight talking agents are shown, followed by `+ N more`; channels
-with no activity say `No one is talking`.
+automatically, so the avatar stack and counts always describe what is happening
+now. Each card shows up to three active member initials plus `+N`; channels
+with no activity show an intentional quiet state instead of a fake member.
 
 ### Transcript
 

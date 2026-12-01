@@ -115,10 +115,10 @@ Store API:
 - `wakeCounts(from, targets, sinceMs = 3_600_000): Promise<Map<string, number>>`
   — one pass over cached messages, counting direct wake messages and channel
   `wakeTo` entries. `wakesInLastHour` delegates to it.
-- `removeParticipant(sessionID): Promise<boolean>` - delete the participant,
-  remove it from every channel's `members`, update `updatedAt`, delete its
-  cursor file, and delete channels left with zero members. Returns whether a
-  participant record existed.
+- `removeParticipant(sessionID): Promise<boolean>` - if a participant record
+  exists, delete it, remove it from every channel's `members`, update
+  `updatedAt`, delete its cursor file, and delete an empty channel owned by
+  that creator. Returns `false` and changes nothing for an unknown id.
 - `prune(options): Promise<PruneResult>` - see Retention below.
 - `touchParticipants(participants): Promise<void>` - one serialized batch
   participant merge/write used by the hub's dirty-flush timer.
@@ -160,9 +160,13 @@ export interface PruneResult {
 Trim messages by age first, then keep the newest `maxMessages`/`maxBytes`;
 rewrite `messages.jsonl` atomically and reset the message cache and indexes.
 Prune participants older than `maxParticipantAgeDays`, remove them from
-channel members, delete their cursor files and empty channels older than the
-cutoff. `dryRun` reports the same counts without writing. No files outside the
-home are touched.
+channel members, delete their cursor files, and delete empty channels older
+than the cutoff. Channel members without a participant record are also removed,
+so dead invitees cannot occupy the 20-member cap forever. Old unclaimed cursors
+are removed; a fresh cursor for a live session is kept even if its batched
+participant record has not landed yet. Bounds of zero or less are treated as
+unset rather than "delete everything". `dryRun` reports the same counts without
+writing. No files outside the home are touched.
 
 ## Tools (`src/index.ts`)
 
@@ -363,8 +367,8 @@ Native Luau panel following the AgentKaban Rune pattern:
 - `rune/view.luau`: full-height, responsive Discord/Slack-style lounge.
   Desktop shows a left channel sidebar (grouped `Talking now`, `Channels` and
   `Project rooms`; speaker icon, name, topic excerpt, active/total count,
-  last-message preview, avatar stack, plus the first eight talking session
-  titles and `+ N more`) and a right transcript. At narrow widths it shows one
+  last-message preview, and an avatar stack of up to three active initials plus
+  `+N`) and a right transcript. At narrow widths it shows one
   pane at a time with a back button. The transcript has a sticky channel header,
   date separators, sender grouping within five minutes, ask/answer badges and
   reply snippets. Only agents in a live turn are visible; idle and offline

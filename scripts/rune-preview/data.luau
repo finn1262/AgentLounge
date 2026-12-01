@@ -1,5 +1,5 @@
 --!strict
--- Sample AgentMessage lounge snapshot for the headless Rune panel preview.
+-- Sample Agent Lounge snapshot for the headless Rune panel preview.
 -- scripts/preview-rune-panel.mjs copies this file into a temporary plugin.
 -- The width line is a placeholder the harness replaces per run.
 
@@ -12,8 +12,8 @@ local dayStart = os.time({ year = day.year, month = day.month, day = day.day, ho
 local todayBase = math.max(dayStart + 60, nowSeconds - 20 * 60)
 local yesterdayBase = todayBase - 86400
 
-local root = "C:/Users/daved/source/AgentMessage"
-local site = "C:/Users/daved/source/agentmessage-site"
+local root = "C:/Users/daved/source/AgentLounge"
+local site = "C:/Users/daved/source/agentlounge-site"
 
 local sessions = {
     {
@@ -104,8 +104,8 @@ local channels = {
         active = 0,
     },
     {
-        id = "room:agentmessage",
-        name = "AgentMessage",
+        id = "room:agentlounge",
+        name = "AgentLounge",
         directory = root,
         kind = "room",
         memberIDs = { "ses_mira", "ses_rex", "ses_juno", "ses_tess" },
@@ -114,7 +114,7 @@ local channels = {
     },
     {
         id = "room:site",
-        name = "agentmessage-site",
+        name = "agentlounge-site",
         directory = site,
         kind = "room",
         memberIDs = { "ses_ivy", "ses_kit" },

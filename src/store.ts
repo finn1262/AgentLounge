@@ -644,19 +644,36 @@ export async function removeParticipant(sessionID: string): Promise<boolean> {
     await writeJson(PARTICIPANTS, all)
     return true
   })
+  // An unknown id is not proof of deletion. Do not destroy channel or read state.
+  if (!existed) return false
   await serializeChannels(async () => {
     const all = await readChannels()
     let changed = false
-    for (const entry of Object.values(all)) {
-      if (!entry.members.includes(id)) continue
-      entry.members = entry.members.filter((member) => member !== id)
-      entry.updatedAt = Date.now()
+    for (const [channelID, entry] of Object.entries(all)) {
+      let touched = false
+      if (entry.members.includes(id)) {
+        entry.members = entry.members.filter((member) => member !== id)
+        touched = true
+      }
       if (entry.createdBy === id) {
         if (entry.members.length) entry.createdBy = entry.members[0]
-        else delete entry.createdBy
+        else {
+          // The creator is gone and nobody is left: this channel can never be used.
+          delete all[channelID]
+          changed = true
+          continue
+        }
+        touched = true
       }
-      changed = true
-      if (!entry.members.length) delete all[entry.id]
+      if (!entry.members.length && touched) {
+        delete all[channelID]
+        changed = true
+        continue
+      }
+      if (touched) {
+        entry.updatedAt = Date.now()
+        changed = true
+      }
     }
     if (changed) await writeJson(CHANNELS, all)
   })
@@ -664,7 +681,7 @@ export async function removeParticipant(sessionID: string): Promise<boolean> {
   await serializeFile(file, async () => {
     await rm(file, { force: true })
   })
-  return existed
+  return true
 }
 
 interface MessageIndex {
@@ -1135,9 +1152,10 @@ export interface PruneResult {
   dryRun: boolean
 }
 
-function nonNegative(value: number | undefined): number | undefined {
-  if (value === undefined || !Number.isFinite(value)) return undefined
-  return Math.max(0, value)
+function positive(value: number | undefined): number | undefined {
+  // A retention bound of 0 would delete everything; treat it as "not set".
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return undefined
+  return value
 }
 
 function messageLine(message: Message): string {
@@ -1160,13 +1178,13 @@ async function pruneMessagesInternal(options: PruneOptions): Promise<{
       bytesBefore = 0
     }
     let kept = all
-    const maxAgeDays = nonNegative(options.maxAgeDays)
+    const maxAgeDays = positive(options.maxAgeDays)
     if (maxAgeDays !== undefined) {
       const cutoff = Date.now() - maxAgeDays * 86_400_000
       kept = kept.filter((message) => typeof message.ts === "number" && message.ts >= cutoff)
     }
-    const maxMessages = nonNegative(options.maxMessages)
-    const maxBytes = nonNegative(options.maxBytes)
+    const maxMessages = positive(options.maxMessages)
+    const maxBytes = positive(options.maxBytes)
     if (maxMessages !== undefined || maxBytes !== undefined) {
       const limitMessages = maxMessages === undefined ? Infinity : Math.floor(maxMessages)
       const limitBytes = maxBytes === undefined ? Infinity : Math.floor(maxBytes)
@@ -1224,6 +1242,7 @@ async function pruneParticipantsInternal(
 
 async function pruneChannelsInternal(
   removedParticipants: readonly string[],
+  remainingParticipants: ReadonlySet<string>,
   emptyCutoff: number | undefined,
   dryRun: boolean,
 ): Promise<number> {
@@ -1232,24 +1251,38 @@ async function pruneChannelsInternal(
     const all = await readChannels()
     const removed = new Set(removedParticipants)
     let changed = false
-    for (const entry of Object.values(all)) {
-      if (!removed.size) break
-      if (!entry.members.some((member) => removed.has(member))) continue
-      entry.members = entry.members.filter((member) => !removed.has(member))
-      entry.updatedAt = Date.now()
-      if (entry.createdBy && removed.has(entry.createdBy)) {
+    for (const [channelID, entry] of Object.entries(all)) {
+      let touched = false
+      if (entry.members.some((member) => removed.has(member))) {
+        entry.members = entry.members.filter((member) => !removed.has(member))
+        touched = true
+      }
+      // Channel membership must point at a known participant. This cleans up
+      // legacy/dead members that never had a participant record and would
+      // otherwise consume the 20-member cap forever.
+      const liveMembers = entry.members.filter((member) => remainingParticipants.has(member))
+      if (liveMembers.length !== entry.members.length) {
+        entry.members = liveMembers
+        touched = true
+      }
+      if (entry.createdBy && !remainingParticipants.has(entry.createdBy)) {
         if (entry.members.length) entry.createdBy = entry.members[0]
         else delete entry.createdBy
+        touched = true
       }
-      changed = true
-    }
-    if (emptyCutoff !== undefined) {
-      for (const entry of Object.values(all)) {
-        if (entry.members.length === 0 && entry.updatedAt < emptyCutoff) {
-          delete all[entry.id]
-          pruned += 1
-          changed = true
-        }
+      const expiredEmpty =
+        emptyCutoff !== undefined && entry.members.length === 0 && entry.updatedAt < emptyCutoff
+      const ownerGone =
+        entry.members.length === 0 && entry.createdBy !== undefined && removed.has(entry.createdBy)
+      if (expiredEmpty || ownerGone) {
+        delete all[channelID]
+        pruned += 1
+        changed = true
+        continue
+      }
+      if (touched) {
+        entry.updatedAt = Date.now()
+        changed = true
       }
     }
     if (!dryRun && changed) await writeJson(CHANNELS, all)
@@ -1257,18 +1290,37 @@ async function pruneChannelsInternal(
   return pruned
 }
 
-async function pruneCursorsInternal(remaining: ReadonlySet<string>, dryRun: boolean): Promise<number> {
+async function pruneCursorsInternal(
+  removedParticipants: readonly string[],
+  remaining: ReadonlySet<string>,
+  cutoff: number | undefined,
+  dryRun: boolean,
+): Promise<number> {
   let files: string[]
   try {
     files = await readdir(CURSORS)
   } catch {
     return 0
   }
+  const removedNames = new Set([...removedParticipants].map(cursorName))
   const keep = new Set([...remaining].map(cursorName))
   let pruned = 0
   for (const file of files) {
     if (!file.endsWith(".json")) continue
-    if (keep.has(file.slice(0, -5))) continue
+    const name = file.slice(0, -5)
+    // A live session can legitimately have a cursor before its batched
+    // participant record lands. Only remove cursors for a participant we
+    // explicitly removed, or an unclaimed cursor older than the cutoff.
+    if (keep.has(name)) continue
+    let old = false
+    if (cutoff !== undefined) {
+      try {
+        old = (await stat(join(CURSORS, file))).mtimeMs < cutoff
+      } catch {
+        old = false
+      }
+    }
+    if (!removedNames.has(name) && !old) continue
     pruned += 1
     if (dryRun) continue
     const path = join(CURSORS, file)
@@ -1287,7 +1339,7 @@ export async function prune(options: PruneOptions = {}): Promise<PruneResult> {
   const dryRun = options.dryRun === true
   if (!dryRun) await ensureHome()
   const messagesResult = await pruneMessagesInternal(options)
-  const maxParticipantAgeDays = nonNegative(options.maxParticipantAgeDays)
+  const maxParticipantAgeDays = positive(options.maxParticipantAgeDays)
   const participantCutoff =
     maxParticipantAgeDays === undefined
       ? undefined
@@ -1295,10 +1347,16 @@ export async function prune(options: PruneOptions = {}): Promise<PruneResult> {
   const participantsResult = await pruneParticipantsInternal(maxParticipantAgeDays, dryRun)
   const prunedChannels = await pruneChannelsInternal(
     participantsResult.removed,
+    participantsResult.remaining,
     participantCutoff,
     dryRun,
   )
-  const prunedCursors = await pruneCursorsInternal(participantsResult.remaining, dryRun)
+  const prunedCursors = await pruneCursorsInternal(
+    participantsResult.removed,
+    participantsResult.remaining,
+    participantCutoff,
+    dryRun,
+  )
   return {
     removedMessages: messagesResult.removedMessages,
     keptMessages: messagesResult.keptMessages,
@@ -1318,11 +1376,12 @@ export async function pruneParticipants(
 ): Promise<string[]> {
   const dryRun = options.dryRun === true
   if (!dryRun) await ensureHome()
-  const age = nonNegative(maxAgeMs) ?? 0
+  const age = positive(maxAgeMs)
+  if (age === undefined) return []
   const result = await pruneParticipantsInternal(age / 86_400_000, dryRun)
   const cutoff = Date.now() - age
-  await pruneChannelsInternal(result.removed, cutoff, dryRun)
-  await pruneCursorsInternal(result.remaining, dryRun)
+  await pruneChannelsInternal(result.removed, result.remaining, cutoff, dryRun)
+  await pruneCursorsInternal(result.removed, result.remaining, cutoff, dryRun)
   return result.removed
 }
 

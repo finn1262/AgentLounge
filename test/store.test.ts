@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -209,6 +210,37 @@ describe("channel scope", () => {
     expect(await store.channel(channel.id)).toBeDefined()
   })
 
+  it("removeParticipant deletes an empty channel owned by the removed creator", async () => {
+    const { store, home } = await freshStore()
+    const directory = join(home, "project")
+    await store.touchParticipant(participant("a", directory, { title: "A" }))
+    const channel = await store.createChannel({
+      name: "solo",
+      directory,
+      members: ["a"],
+      createdBy: "a",
+    })
+    await store.leaveChannel(channel.id, "a")
+    expect((await store.channel(channel.id))?.members).toEqual([])
+    expect(await store.removeParticipant("a")).toBe(true)
+    expect(await store.channel(channel.id)).toBeUndefined()
+    expect(await store.removeParticipant("missing")).toBe(false)
+  })
+
+  it("prunes channel members that have no participant record", async () => {
+    const { store, home } = await freshStore()
+    const directory = join(home, "project")
+    await store.touchParticipant(participant("alive", directory, { title: "Alive" }))
+    const channel = await store.createChannel({
+      name: "crew",
+      directory,
+      members: ["alive", "dead"],
+      createdBy: "alive",
+    })
+    await store.prune({ maxParticipantAgeDays: 1 })
+    expect((await store.channel(channel.id))?.members).toEqual(["alive"])
+  })
+
   it("removeParticipant prunes membership, cursor and empty channels", async () => {
     const { store, home } = await freshStore()
     const directory = join(home, "project")
@@ -262,6 +294,30 @@ describe("retention", () => {
     expect((await store.messages()).map((entry) => entry.id)).toEqual(["new"])
   })
 
+  it("treats zero or negative retention bounds as unset", async () => {
+    const { store } = await freshStore()
+    await store.append(message("a"))
+    await store.append(message("b"))
+    const result = await store.prune({
+      maxAgeDays: 0,
+      maxMessages: 0,
+      maxBytes: 0,
+      maxParticipantAgeDays: 0,
+    })
+    expect(result.removedMessages).toBe(0)
+    expect(result.keptMessages).toBe(2)
+    expect((await store.messages()).length).toBe(2)
+  })
+
+  it("keeps a fresh cursor for a live session with no participant record", async () => {
+    const { store, home } = await freshStore()
+    const cursors = join(home, "cursors")
+    mkdirSync(cursors, { recursive: true })
+    writeFileSync(join(cursors, "live.json"), JSON.stringify({ ids: ["m1"] }))
+    await store.prune({ maxParticipantAgeDays: 1 })
+    expect(existsSync(join(cursors, "live.json"))).toBe(true)
+  })
+
   it("reports a dry run without changing the message file", async () => {
     const { store, home } = await freshStore()
     await store.append(message("a"))
@@ -275,6 +331,34 @@ describe("retention", () => {
     expect(result.bytesAfter).toBeLessThan(result.bytesBefore)
     expect(readFileSync(file, "utf8")).toBe(before)
     expect((await store.messages()).length).toBe(3)
+  })
+
+  it("trims by maxBytes and keeps the newest messages", async () => {
+    const { store } = await freshStore()
+    const now = Date.now()
+    await store.append(message("old", { ts: now - 2000, text: "x".repeat(200) }))
+    await store.append(message("mid", { ts: now - 1000, text: "x".repeat(200) }))
+    await store.append(message("new", { ts: now, text: "x".repeat(200) }))
+    const result = await store.prune({ maxBytes: 600 })
+    expect(result.keptMessages).toBeGreaterThan(0)
+    expect(result.keptMessages).toBeLessThan(3)
+    expect((await store.messages()).at(-1)?.id).toBe("new")
+  })
+
+  it("does not remove participants or cursors on a dry run", async () => {
+    const { store, home } = await freshStore()
+    const directory = join(home, "project")
+    const old = Date.now() - 10 * 86_400_000
+    writeFileSync(
+      join(home, "participants.json"),
+      JSON.stringify({ old: { sessionID: "old", directory, lastSeen: old } }),
+    )
+    mkdirSync(join(home, "cursors"), { recursive: true })
+    writeFileSync(join(home, "cursors", "old.json"), JSON.stringify({ ids: [] }))
+    const result = await store.prune({ maxParticipantAgeDays: 1, dryRun: true })
+    expect(result.removedParticipants).toBe(1)
+    expect(await store.participant("old")).toBeDefined()
+    expect(existsSync(join(home, "cursors", "old.json"))).toBe(true)
   })
 
   it("prunes stale participants, orphan cursors and old empty channels", async () => {
@@ -313,7 +397,10 @@ describe("retention", () => {
     mkdirSync(join(home, "cursors"), { recursive: true })
     writeFileSync(join(home, "cursors", "old.json"), JSON.stringify({ ids: [] }))
     writeFileSync(join(home, "cursors", "fresh.json"), JSON.stringify({ ids: [] }))
-    writeFileSync(join(home, "cursors", "orphan.json"), JSON.stringify({ ids: [] }))
+    const orphanCursor = join(home, "cursors", "orphan.json")
+    writeFileSync(orphanCursor, JSON.stringify({ ids: [] }))
+    const oldDate = new Date(Date.now() - 10 * 86_400_000)
+    utimesSync(orphanCursor, oldDate, oldDate)
 
     const result = await store.prune({ maxParticipantAgeDays: 1 })
     expect(result.removedParticipants).toBe(1)

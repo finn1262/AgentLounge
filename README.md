@@ -280,7 +280,7 @@ Pruning is manual by default. To run the same cleanup at startup, set `AGENTLOUN
 - `participants.json` and `channels.json` are parsed once per `(mtime, size)` change and invalidated after the plugin's own writes. Participant updates merge fields, and a `lastSeen` refresh alone is skipped when the record was touched within the last 30 seconds.
 - `agentmessage_prune` removes stale participants from the store and from channel membership, drops their cursors, and deletes old empty channels.
 
-Messages are plain text on disk. There is no encryption, authentication, or network exposure. Anyone who can read the home can read the mail and channels; treat it like a local mailbox, not a security boundary.
+Writes are serialized inside the OpenCode server process. Use one OpenCode server per home; two server processes sharing `~/.agentlounge` are outside the supported concurrency model and can still race a read-modify-write. Messages are plain text on disk. There is no encryption, authentication, or network exposure. Anyone who can read the home can read the mail and channels; treat it like a local mailbox, not a security boundary.
 
 ## Security
 
@@ -299,7 +299,7 @@ Messages are plain text on disk. There is no encryption, authentication, or netw
 - Channel names are unique per project folder and trimmed to 40 characters.
 - Wake costs a model turn in the target session; asks share that budget.
 - The Rune panel is read-only and exists only while an OpenCode location with agentmessage is running.
-- Deleted or archived sessions stay in the participant list until `agentmessage_prune` removes them; topology views hide archived sessions.
+- Deleted sessions are removed from participants, channel membership and cursors immediately. Archived sessions leave the live view but keep their participant record, channel membership and cursor; an opt-in TTL prune can forget stale records.
 - Prune is manual by default; startup retention is opt-in via `AGENTLOUNGE_RETENTION_DAYS` and a dry run never writes.
 
 ## Development

@@ -41,15 +41,6 @@ local AVATAR_COLORS = {
     "avatar-purple",
 }
 
-local ACTIVITY_LABEL: { [string]: string } = {
-    speaking = "speaking",
-    thinking = "thinking",
-    working = "working",
-    waiting = "waiting",
-    idle = "idle",
-    offline = "offline",
-}
-
 local function asString(value: any): string
     if value == nil then return "" end
     if type(value) == "string" then return value end
@@ -782,6 +773,7 @@ local function transcriptBody(env: any, v: View, channel: any, narrow: boolean):
     local jumpSeq = env.jumpSeq()
     local visibleSignature = tostring(#messages) .. ":" .. asString(messages[1] and messages[1].id) .. ":" .. asString(messages[#messages] and messages[#messages].id) .. ":" .. asString(messages[#messages] and messages[#messages].ts)
     local activeSignature = asString(channel.active) .. ":" .. table.concat(channel.activeMemberIDs or {}, ",")
+    local memberSignature = table.concat(channel.memberIDs or {}, ",")
     local version = table.concat({
         channelKey,
         asString(channel.name),
@@ -789,6 +781,7 @@ local function transcriptBody(env: any, v: View, channel: any, narrow: boolean):
         tostring(env.activeCount(channel)),
         tostring(env.totalCount(channel)),
         activeSignature,
+        memberSignature,
         visibleSignature,
         tostring(env.allMessages and #env.allMessages() or 0),
         tostring(jumpSeq),
@@ -1603,11 +1596,11 @@ local function errorCard(env: any, v: View, message: string): UiNode
             }, {
                 text("!", { size = 16, weight = "bold", color = "status-danger", noWrap = true }),
             }),
-            text("Agent Lounge is unavailable", { size = 14, weight = "semibold", color = "status-danger", noWrap = true }),
+            text("Agent Lounge is unavailable", { size = 14, weight = "semibold", color = "status-danger-strong", noWrap = true }),
         }),
         ui.text(message, {
             size = 12,
-            color = "status-danger",
+            color = "status-danger-strong",
             wrap = true,
             selectable = true,
         }),

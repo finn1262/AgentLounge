@@ -252,8 +252,10 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
     for (const [id, tracked] of [...sessions]) {
       if (live.has(id)) continue
       if (now - tracked.createdAt < NEW_SESSION_GRACE_MS) continue
+      // Absence from a best-effort poll is not proof of deletion. Keep the
+      // participant, channel membership and read cursor; explicit deleted
+      // events and the TTL prune handle destructive cleanup.
       forget(id)
-      void store.removeParticipant(id).catch(() => undefined)
     }
   }
 
@@ -294,7 +296,12 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
         remember(tracked)
         break
       }
-      case "session.archived":
+      case "session.archived": {
+        // Archiving is reversible. Drop it from the live view but keep the
+        // participant record, channel memberships and read cursor.
+        forget(id)
+        break
+      }
       case "session.deleted": {
         forget(id)
         void store.removeParticipant(id).catch(() => undefined)
@@ -414,14 +421,18 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
         (a.title ?? a.id).localeCompare(b.title ?? b.id),
     )
 
-    const grouped = new Map<string, string[]>()
+    // Group rooms by normalized path so trailing separators or casing do not
+    // split one project into duplicate rooms. Keep a representative raw path
+    // for display and for directory-message matching.
+    const grouped = new Map<string, { directory: string; memberIDs: string[] }>()
     for (const row of rows) {
-      const members = grouped.get(row.directory) ?? []
-      members.push(row.id)
-      grouped.set(row.directory, members)
+      const key = store.normalizePath(row.directory)
+      const entry = grouped.get(key)
+      if (entry) entry.memberIDs.push(row.id)
+      else grouped.set(key, { directory: row.directory, memberIDs: [row.id] })
     }
-    const rooms: HubSnapshot["rooms"] = [...grouped.entries()]
-      .map(([directory, memberIDs]) => ({
+    const rooms: HubSnapshot["rooms"] = [...grouped.values()]
+      .map(({ directory, memberIDs }) => ({
         id: directory,
         name: basename(directory) || directory,
         directory,
@@ -452,7 +463,7 @@ export async function createHub(ctx: Plugin.Context): Promise<Hub> {
           active: activeMemberIDs.length,
         }
       }),
-      ...[...grouped.entries()].map(([directory, memberIDs]) => {
+      ...[...grouped.values()].map(({ directory, memberIDs }) => {
         const activeMemberIDs = memberIDs.filter((id) => talking.has(id))
         return {
           id: "room:" + directory,
